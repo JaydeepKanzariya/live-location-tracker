@@ -22,12 +22,23 @@ Error codes are a closed enum: `INVALID_PAYLOAD`, `RATE_LIMITED`, `SESSION_EXPIR
 ```
 auth check (socket.data.user, session expiry)
  → Zod parse (reject: INVALID_PAYLOAD)
- → Redis dedupe  SET loc:dedupe:{eventId} NX EX 300   (exists → ack duplicate)
- → Redis token bucket per userId (1/s, burst 3)        (empty → RATE_LIMITED + retryAfterMs)
+ → time checks: occurredAt not further in the future than LOCATION_MAX_CLOCK_SKEW_MS and not older
+   than LOCATION_MAX_AGE_MS                              (reject: INVALID_PAYLOAD)
+ → Redis dedupe  SET loc:dedupe:{userId}:{eventId} pending NX EX 30
+                                                        (value "done" → ack duplicate;
+                                                         value "pending" → UNAVAILABLE + retryAfterMs)
+ → Redis token bucket per userId (1/s, burst 3)        (empty → RATE_LIMITED + retryAfterMs, release dedupe key)
  → enrich (userId, displayName, receivedAt, h3r7, traceparent)
  → produce (await ack)                                  (error → UNAVAILABLE, release dedupe key)
+ → mark dedupe key "done" (EX 300)
  → ack client {partition, offset}
 ```
+
+**Dedupe rules (decided in the Phase 1 review):**
+- The key is scoped per user (`{userId}:{eventId}`), so one user can never block or probe another user's ids.
+- The key is **released** whenever the update was *not* produced: on `RATE_LIMITED` and on `UNAVAILABLE`. Otherwise a retry of a rejected update (same `eventId`) would be acked as a duplicate and lost.
+- The key has two states. It is `pending` (30 s TTL) while the first attempt is still producing, and `done` (300 s TTL) once Kafka acknowledged it. A retry that finds `pending` gets `UNAVAILABLE` with `retryAfterMs`, not `duplicate`, because the first attempt may still fail. Only `done` is acked as a duplicate. If a pod dies mid-publish, `pending` expires after 30 s.
+- The plausibility check (implied speed between consecutive positions, see [06](06-auth-security.md)) is **not** in the gateway pipeline yet. It is a Phase 2 item.
 
 ## Fan-out design
 

@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import {
   GatewayEnvSchema,
@@ -37,10 +38,12 @@ describe('@llt/config', () => {
   describe('production guards', () => {
     const realSecrets = {
       NODE_ENV: 'production',
-      SESSION_SECRET: 'a-long-random-production-secret',
+      SESSION_SECRET: 'a-long-random-production-secret-0123456789', // 42 chars (minimum is 32)
       SESSION_ENCRYPTION_KEY: 'ab'.repeat(32),
       OIDC_CLIENT_SECRET: 'real-client-secret',
       OIDC_ISSUER_URL: 'https://auth.example.com/realms/tracker',
+      APP_BASE_URL: 'https://tracker.example.com',
+      CORS_ALLOWED_ORIGINS: 'https://tracker.example.com',
     };
 
     it('accepts production when real secrets are set, and defaults OIDC_ALLOW_INSECURE to false', () => {
@@ -65,6 +68,60 @@ describe('@llt/config', () => {
       expect(() =>
         loadConfig(GatewayEnvSchema, { ...realSecrets, OIDC_ALLOW_INSECURE: 'true' }),
       ).toThrow(/OIDC_ALLOW_INSECURE/);
+    });
+
+    it('INSTANCE_ID: gateway-1 in development, the hostname in production, or what is set', () => {
+      expect(loadConfig(GatewayEnvSchema, {}).INSTANCE_ID).toBe('gateway-1');
+      const prod = loadConfig(GatewayEnvSchema, realSecrets).INSTANCE_ID;
+      expect(prod).toBe(hostname());
+      expect(prod).not.toBe('gateway-1');
+      expect(loadConfig(GatewayEnvSchema, { ...realSecrets, INSTANCE_ID: 'pod-7' }).INSTANCE_ID).toBe(
+        'pod-7',
+      );
+    });
+
+    it('rejects a SESSION_SECRET shorter than 32 characters in production', () => {
+      expect(() =>
+        loadConfig(GatewayEnvSchema, { ...realSecrets, SESSION_SECRET: 'only-24-characters-long!' }),
+      ).toThrow(/SESSION_SECRET must be at least 32/);
+      // ...but the short one is still fine in development
+      expect(loadConfig(GatewayEnvSchema, { SESSION_SECRET: 'short-dev-secret' }).PORT).toBe(3000);
+    });
+
+    it.each([
+      ['APP_BASE_URL', 'http://tracker.example.com'],
+      ['OIDC_ISSUER_URL', 'http://auth.example.com/realms/tracker'],
+    ])('requires %s to be https in production', (key, value) => {
+      expect(() => loadConfig(GatewayEnvSchema, { ...realSecrets, [key]: value })).toThrow(
+        new RegExp(`${key} must be an https URL`),
+      );
+    });
+
+    it('requires an explicit CORS_ALLOWED_ORIGINS in production (the default has localhost)', () => {
+      const env: Record<string, string> = { ...realSecrets };
+      delete env['CORS_ALLOWED_ORIGINS'];
+      expect(() => loadConfig(GatewayEnvSchema, env)).toThrow(/CORS_ALLOWED_ORIGINS/);
+    });
+
+    it.each([
+      'http://localhost:5173',
+      'https://localhost:5173',
+      'http://127.0.0.1:3000',
+      'http://tracker.example.com',
+      'https://tracker.example.com,http://other.example.com',
+      'not-a-url',
+    ])('rejects CORS origin list "%s" in production', (list) => {
+      expect(() =>
+        loadConfig(GatewayEnvSchema, { ...realSecrets, CORS_ALLOWED_ORIGINS: list }),
+      ).toThrow(/CORS_ALLOWED_ORIGINS/);
+    });
+
+    it('accepts several https origins in production', () => {
+      const cfg = loadConfig(GatewayEnvSchema, {
+        ...realSecrets,
+        CORS_ALLOWED_ORIGINS: 'https://a.example.com, https://b.example.com',
+      });
+      expect(cfg.CORS_ALLOWED_ORIGINS).toEqual(['https://a.example.com', 'https://b.example.com']);
     });
 
     it('rejects a SESSION_ENCRYPTION_KEY that is not 64 hex characters', () => {
