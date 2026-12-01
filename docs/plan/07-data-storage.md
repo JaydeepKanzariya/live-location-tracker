@@ -15,7 +15,8 @@ Two stores, two jobs:
 | `presence:geo` | GEO sorted set | – (members removed by projector) | presence-projector | `GEOSEARCH` "users near X", snapshot |
 | `presence:user:<sub>` | hash `{lat,lng,name,receivedAt,partition,offset}` | 35 s (refreshed per event) | presence-projector | snapshot payload, freshness |
 | `presence:sockets:<sub>` | counter | 1 h | gateway | "does this user still have a socket anywhere?" |
-| `loc:dedupe:<eventId>` | string | 5 min | gateway | client-retry dedupe |
+| `loc:dedupe:<sub>:<eventId>` | string `pending` / `done` | 30 s while `pending`, 5 min once `done` | gateway | client-retry dedupe (per user; see [05](05-realtime-gateway.md)) |
+| `loc:last:<sub>` | string (JSON `{lat,lng,receivedAt}`) | 60 s | gateway | previous position for the plausibility check (implied speed) |
 | `rl:<sub>` | hash (token bucket, Lua) | 10 s | gateway | per-user rate limit |
 
 **Stale detection:** presence-projector runs a sweep every 5 s with `ZRANGEBYSCORE presence:lastseen -inf (now-30s)`, removes those users from the GEO set and produces `presence.stale` to `presence-events`. Gateways consume it and send `user:offline`. Because it happens once for the whole cluster, every viewer sees the same state.
