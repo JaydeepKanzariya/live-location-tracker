@@ -46,6 +46,8 @@ export interface BatchContext {
   messages: ConsumedMessage[];
   /** Commit offset for the last processed message in this batch. */
   commitOffset: (offset: string) => Promise<void>;
+  /** Send a group heartbeat during long backoff waits so pure-JS consumers keep their membership. */
+  heartbeat?: () => Promise<void>;
   /** Pause/resume this partition on transient sink failures (e.g. Postgres down). */
   pause: () => void;
   resume: () => void;

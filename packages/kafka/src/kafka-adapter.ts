@@ -235,7 +235,7 @@ export class KafkaEventBus implements EventBus {
       await consumer.subscribe({ topics: options.topics });
       await consumer.run({
         ...CONFLUENT_BATCH_RUN_OPTIONS, // eachBatchAutoResolve: false - see kafka-config.ts
-        eachBatch: async ({ batch, resolveOffset, commitOffsetsIfNecessary, pause }) => {
+        eachBatch: async ({ batch, resolveOffset, commitOffsetsIfNecessary, heartbeat, pause }) => {
           const messages: ConsumedMessage[] = batch.messages.map((message) => ({
             topic: batch.topic,
             partition: batch.partition,
@@ -252,6 +252,7 @@ export class KafkaEventBus implements EventBus {
             partition: batch.partition,
             messages,
             commitOffset: makeConfluentCommit({ resolveOffset, commitOffsetsIfNecessary }),
+            heartbeat,
             pause: () => {
               resumeFn = pause();
             },
@@ -287,7 +288,7 @@ export class KafkaEventBus implements EventBus {
     await consumer.run({
       autoCommit: options.autoCommit ?? false,
       eachBatchAutoResolve: false,
-      eachBatch: async ({ batch, resolveOffset, commitOffsetsIfNecessary, pause }) => {
+      eachBatch: async ({ batch, resolveOffset, commitOffsetsIfNecessary, heartbeat, pause }) => {
         const messages: ConsumedMessage[] = batch.messages.map((message) => ({
           topic: batch.topic,
           partition: batch.partition,
@@ -309,6 +310,7 @@ export class KafkaEventBus implements EventBus {
             batch.topic,
             batch.partition,
           ),
+          heartbeat,
           pause: () => {
             resumeFn = pause();
           },
