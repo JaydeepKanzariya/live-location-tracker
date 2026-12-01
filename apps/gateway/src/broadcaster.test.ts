@@ -159,4 +159,64 @@ describe('Broadcaster', () => {
     await broadcaster.stop();
     expect(emitted).toHaveLength(1);
   });
+
+  it('consumes presence.offline and presence.stale from presence-events, evicts pending batch entry, and emits user:offline', async () => {
+    const { bus, broadcaster, emitted, publish } = await setup();
+    // Alice has a buffered location waiting for the next 150 ms flush...
+    await publish(event('alice', 23.02, 5_000));
+
+    // ...then she stops sharing before the flush fires:
+    await bus.publish({
+      topic: 'presence-events',
+      key: 'alice',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.offline',
+        eventId: crypto.randomUUID(),
+        occurredAt: 6_000,
+        userId: 'alice',
+        reason: 'stopped',
+      }),
+    });
+
+    // And Bob goes stale from the projector sweep:
+    await bus.publish({
+      topic: 'presence-events',
+      key: 'bob',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.stale',
+        eventId: crypto.randomUUID(),
+        occurredAt: 7_000,
+        userId: 'bob',
+        lastSeenAt: 1_000,
+      }),
+    });
+
+    // Old backlog presence event (> staleAfterMs) is skipped on a pod whose clock is 90 s ahead:
+    const lateNowBroadcaster = await setup('broadcaster-late', new InMemoryEventBus(3), 100_000);
+    await lateNowBroadcaster.bus.publish({
+      topic: 'presence-events',
+      key: 'ghost',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.offline',
+        eventId: crypto.randomUUID(),
+        occurredAt: 10_000, // 90 s old on lateNowBroadcaster -> dropped
+        userId: 'ghost',
+        reason: 'disconnected',
+      }),
+    });
+
+    // Flushing now must NOT emit Alice's evicted location:batch!
+    broadcaster.flush();
+
+    expect(emitted.filter((e) => e.event === 'location:batch')).toHaveLength(0);
+    expect(emitted.filter((e) => e.event === 'user:offline')).toEqual([
+      { room: 'authenticated', event: 'user:offline', payload: { userId: 'alice', reason: 'stopped' } },
+      { room: 'authenticated', event: 'user:offline', payload: { userId: 'bob', reason: 'stale' } },
+    ]);
+    expect(lateNowBroadcaster.emitted).toHaveLength(0);
+    expect(lateNowBroadcaster.broadcaster.skippedStale).toBe(1);
+  });
 });

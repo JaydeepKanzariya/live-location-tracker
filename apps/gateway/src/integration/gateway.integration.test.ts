@@ -482,7 +482,7 @@ describe('graceful shutdown', () => {
   });
 });
 
-describe('Phase 2 gateway checks (plausibility)', () => {
+describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconnect grace)', () => {
   it('PLAUSIBILITY: normal movement passes, teleport > 300 m/s is rejected over a real socket', async () => {
     const cookie = await env.login(pod, 'uri');
     const s = await env.connected(pod, cookie);
@@ -497,5 +497,78 @@ describe('Phase 2 gateway checks (plausibility)', () => {
     });
     await sleep(50);
     expect(recordsBefore()).toBe(before);
+  });
+
+  it('SNAPSHOT: a newly connected socket receives live presence from Redis (excluding stale entries)', async () => {
+    const now = Date.now();
+    const freshId = crypto.randomUUID();
+    await env.redis.zadd('presence:lastseen', String(now - 2_000), 'victor-sub');
+    await env.redis.hset('presence:user:victor-sub', {
+      userId: 'victor-sub',
+      displayName: 'Victor',
+      lat: '23.03',
+      lng: '72.58',
+      accuracyM: '6',
+      headingDeg: '',
+      speedMps: '',
+      occurredAt: String(now - 2_050),
+      receivedAt: String(now - 2_000),
+      eventId: freshId,
+      source: 'gps',
+      partition: '0',
+      offset: '9',
+    });
+    // Stale entry (> 30 s old) must NOT appear in snapshot
+    await env.redis.zadd('presence:lastseen', String(now - 45_000), 'ancient-sub');
+
+    const cookie = await env.login(pod, 'wendy');
+    const s = env.socket(pod, { cookie });
+    const snapshot = (await once(s, 'presence:snapshot')) as PresenceEntry[];
+    expect(snapshot.some((e) => e.userId === 'victor-sub' && e.lat === 23.03)).toBe(true);
+    expect(snapshot.some((e) => e.userId === 'ancient-sub')).toBe(false);
+  });
+
+  it('SHARING STOP: emitting sharing:stop publishes presence.offline and broadcasts user:offline', async () => {
+    const [c1, c2] = await Promise.all([env.login(pod, 'xena'), env.login(pod, 'yuri')]);
+    const xena = await env.connected(pod, c1);
+    const yuri = await env.connected(pod, c2);
+
+    expect(await sendUpdate(xena)).toMatchObject({ ok: true });
+    const offlinePromise = once(yuri, 'user:offline') as Promise<{
+      userId: string;
+      reason: string;
+    }>;
+    xena.emit('sharing:stop', {});
+    expect(await offlinePromise).toEqual({ userId: 'xena-sub', reason: 'stopped' });
+  });
+
+  it('DISCONNECT GRACE (plan test 7): reload within grace emits NO offline; closing the last socket emits offline after grace', async () => {
+    const gracePod = await env.addPod('gateway-grace', {}, { disconnectGraceMs: 250 });
+    const [zoeCookie, watcherCookie] = await Promise.all([
+      env.login(gracePod, 'zoe'),
+      env.login(gracePod, 'watcher'),
+    ]);
+    const watcher = await env.connected(gracePod, watcherCookie);
+    const offlineEvents: { userId: string; reason: string }[] = [];
+    watcher.on('user:offline', (evt) => {
+      if (evt.userId === 'zoe-sub') offlineEvents.push(evt);
+    });
+
+    // 1. Zoe shares on tab1, then reloads (disconnects tab1, connects tab2 within 250 ms grace)
+    const tab1 = await env.connected(gracePod, zoeCookie);
+    expect(await sendUpdate(tab1)).toMatchObject({ ok: true });
+    tab1.close();
+    await sleep(60);
+    const tab2 = await env.connected(gracePod, zoeCookie);
+    expect(await sendUpdate(tab2, { lat: 23.0226, lng: 72.5714 })).toMatchObject({ ok: true });
+
+    // Wait well past the 250 ms grace timer from tab1 -> still online!
+    await sleep(350);
+    expect(offlineEvents).toHaveLength(0);
+
+    // 2. Now Zoe closes her only remaining tab and does NOT return -> offline after grace!
+    tab2.close();
+    await sleep(400);
+    expect(offlineEvents).toEqual([{ userId: 'zoe-sub', reason: 'disconnected' }]);
   });
 });

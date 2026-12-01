@@ -88,7 +88,12 @@ export class TestEnv {
   async addPod(
     instanceId: string,
     env: Record<string, string> = {},
-    options: { sweepIntervalMs?: number; flushIntervalMs?: number; drainMs?: number } = {},
+    options: {
+      sweepIntervalMs?: number;
+      flushIntervalMs?: number;
+      disconnectGraceMs?: number;
+      drainMs?: number;
+    } = {},
   ): Promise<Pod> {
     const config = loadConfig(GatewayEnvSchema, {
       NODE_ENV: 'test',
@@ -108,6 +113,9 @@ export class TestEnv {
       logger: createLogger({ service: `test:${instanceId}`, level: 'silent' }),
       sweepIntervalMs: options.sweepIntervalMs ?? 60_000,
       flushIntervalMs: options.flushIntervalMs ?? 50,
+      ...(options.disconnectGraceMs !== undefined
+        ? { disconnectGraceMs: options.disconnectGraceMs }
+        : {}),
       drainMs: options.drainMs ?? 0, // tests do not want to wait the real 10 s
     });
     const port = await gateway.start(0, '127.0.0.1');
