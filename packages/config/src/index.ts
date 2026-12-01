@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { DEFAULT_TIMINGS, TOPIC_NAMES } from '@llt/contracts';
 import { z } from 'zod';
 
@@ -53,11 +54,31 @@ export const DEV_DEFAULTS = {
   OIDC_CLIENT_SECRET: 'location-tracker-secret',
 } as const;
 
-const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
+function isHttps(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isLocalHost(value: string): boolean {
+  try {
+    const host = new URL(value).hostname;
+    return host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]';
+  } catch {
+    return true; // an unparseable origin is not something to allow
+  }
+}
+
+const GatewayEnvObjectSchema =BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   APP_BASE_URL: z.url().default('http://localhost:3000'),
   CORS_ALLOWED_ORIGINS: csvList.default(['http://localhost:5173', 'http://localhost:3000']),
-  INSTANCE_ID: z.string().min(1).default('gateway-1'),
+  // Left unset => 'gateway-1' in development, the machine's hostname in production. Each pod
+  // needs its own id: it names the pod's broadcaster consumer group, and two pods sharing one
+  // group would split the location events between them instead of each seeing all of them.
+  INSTANCE_ID: z.string().min(1).optional(),
   SESSION_SECRET: z.string().min(8).default(DEV_DEFAULTS.SESSION_SECRET),
   // 32 random bytes as hex (AES-256-GCM key for refresh tokens stored in Redis)
   SESSION_ENCRYPTION_KEY: z
@@ -84,6 +105,10 @@ const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend
     .positive()
     .default(DEFAULT_TIMINGS.clientRemoveMs),
   LOCATION_MAX_CLOCK_SKEW_MS: z.coerce.number().int().positive().default(60_000),
+  // Oldest accepted `occurredAt`, measured against the server clock. Stops a client replaying
+  // an old recording as if it were live. Bigger than the heartbeat so a briefly offline phone
+  // can still send what it queued.
+  LOCATION_MAX_AGE_MS: z.coerce.number().int().positive().default(60_000),
   LOCATION_DEDUPE_TTL_SEC: z.coerce.number().int().positive().default(300),
 });
 
@@ -106,8 +131,36 @@ export const GatewayEnvSchema = GatewayEnvObjectSchema.superRefine((cfg, ctx) =>
       message: 'OIDC_ALLOW_INSECURE must not be true in production (the issuer must use https)',
     });
   }
+  if (cfg.SESSION_SECRET.length < 32) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['SESSION_SECRET'],
+      message: 'SESSION_SECRET must be at least 32 characters in production',
+    });
+  }
+  for (const key of ['APP_BASE_URL', 'OIDC_ISSUER_URL'] as const) {
+    if (!isHttps(cfg[key])) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: `${key} must be an https URL in production`,
+      });
+    }
+  }
+  // No localhost or plain-http origins in production. The development default list contains
+  // localhost, so CORS_ALLOWED_ORIGINS has to be set explicitly there.
+  for (const origin of cfg.CORS_ALLOWED_ORIGINS) {
+    if (!isHttps(origin) || isLocalHost(origin)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CORS_ALLOWED_ORIGINS'],
+        message: `CORS_ALLOWED_ORIGINS entry "${origin}" is not allowed in production (https and not localhost)`,
+      });
+    }
+  }
 }).transform((cfg) => ({
   ...cfg,
+  INSTANCE_ID: cfg.INSTANCE_ID ?? (cfg.NODE_ENV === 'production' ? hostname() : 'gateway-1'),
   OIDC_ALLOW_INSECURE: cfg.OIDC_ALLOW_INSECURE ?? cfg.NODE_ENV !== 'production',
 }));
 
