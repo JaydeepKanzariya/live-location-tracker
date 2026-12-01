@@ -48,12 +48,17 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     logger.info({ signal }, 'shutting down');
+    let exitCode = 0;
     try {
       await gateway.stop();
       await bus.disconnect();
       await redis.quit();
+    } catch (err) {
+      // A failed shutdown must not look like a clean one to the orchestrator.
+      exitCode = 1;
+      logger.error({ err: err instanceof Error ? err.message : String(err) }, 'shutdown failed');
     } finally {
-      process.exit(0);
+      process.exit(exitCode);
     }
   };
   process.on('SIGTERM', () => void shutdown('SIGTERM'));

@@ -35,6 +35,15 @@ describe('origin helpers', () => {
     ['https://evil.example', '/'],
     ['//evil.example', '/'],
     ['/\\evil.example', '/'],
+    ['/\t/evil.com', '/'], // browsers drop the tab -> "//evil.com"
+    ['/\n/evil.com', '/'],
+    ['/\r/evil.com', '/'],
+    ['/\u0000/evil.com', '/'],
+    ['/\u007f/evil.com', '/'],
+    ['/\\evil.com', '/'],
+    ['/a\\b', '/'],
+    ['/%09/evil.com', '/%09/evil.com'], // still a path on this site: "%09" is not decoded by browsers
+    ['/%2F/evil.com', '/%2F/evil.com'],
     ['javascript:alert(1)', '/'],
     ['map', '/'],
     [undefined, '/'],

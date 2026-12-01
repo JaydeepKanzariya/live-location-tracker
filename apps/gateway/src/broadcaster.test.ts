@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Broadcaster } from './broadcaster.js';
 
 const logger = createLogger({ service: 'test', level: 'silent' });
+const NOW = 10_000; // the fake "current time"; test records use receivedAt values at or below it
 
 function event(userId: string, lat: number, receivedAt: number): LocationUpdatedEvent {
   return {
@@ -20,7 +21,11 @@ function event(userId: string, lat: number, receivedAt: number): LocationUpdated
   };
 }
 
-async function setup(groupId = 'broadcaster-gateway-1', bus = new InMemoryEventBus(3)) {
+async function setup(
+  groupId = 'broadcaster-gateway-1',
+  bus = new InMemoryEventBus(3),
+  now = NOW,
+) {
   await bus.connect();
   const emitted: { room: string; event: string; payload: unknown }[] = [];
   const io = {
@@ -37,6 +42,8 @@ async function setup(groupId = 'broadcaster-gateway-1', bus = new InMemoryEventB
     topic: 'location-updates',
     groupId,
     flushIntervalMs: 60_000, // flushed by hand so the tests are deterministic
+    staleAfterMs: 30_000,
+    now: () => now,
     logger,
   });
   await broadcaster.start();
@@ -104,6 +111,28 @@ describe('Broadcaster', () => {
     expect(dlq).toHaveBeenCalledTimes(2);
     expect(emitted).toHaveLength(1);
     expect((emitted[0]!.payload as { userId: string }[]).map((e) => e.userId)).toEqual(['alice']);
+  });
+
+  it('STALE: drops records older than staleAfterMs (a restarted pod must not replay its backlog as live)', async () => {
+    const now = 100_000;
+    const { broadcaster, emitted, publish } = await setup(undefined, undefined, now);
+    await publish(event('old', 1, now - 30_001)); // just over the limit
+    await publish(event('edge', 2, now - 30_000)); // exactly at the limit is still shown
+    await publish(event('fresh', 3, now - 100));
+    broadcaster.flush();
+
+    const users = (emitted[0]!.payload as { userId: string }[]).map((e) => e.userId).sort();
+    expect(users).toEqual(['edge', 'fresh']);
+    expect(broadcaster.skippedStale).toBe(1);
+  });
+
+  it('STALE: a backlog made only of old records sends nothing at all', async () => {
+    const now = 200_000;
+    const { broadcaster, emitted, publish } = await setup(undefined, undefined, now);
+    for (let i = 0; i < 5; i++) await publish(event(`user${i}`, i, now - 60_000 - i));
+    broadcaster.flush();
+    expect(emitted).toHaveLength(0);
+    expect(broadcaster.skippedStale).toBe(5);
   });
 
   it('ignores tombstones', async () => {

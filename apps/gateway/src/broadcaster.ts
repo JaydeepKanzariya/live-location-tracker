@@ -18,7 +18,14 @@ export interface BroadcasterOptions {
   groupId: string;
   /** Updates are collected for this long and sent as one `location:batch` (plan: 100-250 ms). */
   flushIntervalMs: number;
+  /**
+   * Records received longer ago than this are dropped, not shown. After a restart the pod
+   * continues from its committed offset and meets a backlog of old updates; sending those to
+   * clients would show people where users WERE as if it were live.
+   */
+  staleAfterMs: number;
   logger: Logger;
+  now?: () => number;
 }
 
 export function toPresenceEntry(
@@ -51,6 +58,8 @@ export class Broadcaster {
   private pending = new Map<string, PresenceEntry>();
   private timer: NodeJS.Timeout | undefined;
   private consumer: ConsumerHandle | undefined;
+  /** How many records were skipped as too old (visible in tests and the stop() log). */
+  skippedStale = 0;
 
   constructor(private readonly options: BroadcasterOptions) {}
 
@@ -71,6 +80,11 @@ export class Broadcaster {
     try {
       if (msg.value === null) return; // tombstone: nothing to show
       const event = LocationUpdatedEventSchema.parse(JSON.parse(msg.value));
+      const now = this.options.now ?? Date.now;
+      if (now() - event.receivedAt > this.options.staleAfterMs) {
+        this.skippedStale += 1; // history is the history-writer's job, the live map skips it
+        return;
+      }
       const entry = toPresenceEntry(event, msg);
       const current = this.pending.get(entry.userId);
       // Partitions are per user, so order is normally kept; this guards against the odd retry.
@@ -107,6 +121,9 @@ export class Broadcaster {
   async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.flush();
+    if (this.skippedStale > 0) {
+      this.options.logger.info({ skippedStale: this.skippedStale }, 'skipped stale location records');
+    }
     await this.consumer?.stop();
   }
 }

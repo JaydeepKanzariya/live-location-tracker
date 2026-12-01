@@ -28,6 +28,8 @@ export interface GatewayDeps {
   /** Defaults: 5 s expiry sweep, 150 ms broadcast batching. Tests shorten them. */
   sweepIntervalMs?: number;
   flushIntervalMs?: number;
+  /** How long `stop()` spreads socket disconnects over. Default 10 s (plan 05); tests use 0. */
+  drainMs?: number;
 }
 
 export interface Gateway {
@@ -81,6 +83,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     limiter,
     topic: config.KAFKA_TOPIC,
     maxClockSkewMs: config.LOCATION_MAX_CLOCK_SKEW_MS,
+    maxAgeMs: config.LOCATION_MAX_AGE_MS,
     logger,
   });
 
@@ -132,6 +135,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     topic: config.KAFKA_TOPIC,
     groupId: `${config.KAFKA_BROADCASTER_GROUP}-${config.INSTANCE_ID}`,
     flushIntervalMs: deps.flushIntervalMs ?? 150,
+    staleAfterMs: config.LOCATION_STALE_AFTER_MS,
     logger,
   });
 
@@ -146,11 +150,29 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       const address = app.server.address();
       return typeof address === 'object' && address ? address.port : port;
     },
+    /**
+     * Shutdown order from docs/plan/05-realtime-gateway.md:
+     *   /readyz -> 503 (the load balancer stops sending new connections)
+     *   -> emit `server:draining` (clients know to reconnect elsewhere)
+     *   -> disconnect sockets gradually over `drainMs` (no reconnect stampede)
+     *   -> flush the broadcaster, leave the consumer group, close the server.
+     */
     async stop() {
       draining = true;
       sockets.stop();
-      await broadcaster.stop();
       sockets.io.emit('server:draining', {});
+
+      const drainMs = deps.drainMs ?? 10_000;
+      const open = await sockets.io.fetchSockets();
+      if (drainMs > 0 && open.length > 0) {
+        open.forEach((socket, i) => {
+          const timer = setTimeout(() => socket.disconnect(true), (i / open.length) * drainMs);
+          timer.unref();
+        });
+        await new Promise((resolve) => setTimeout(resolve, drainMs));
+      }
+
+      await broadcaster.stop();
       await sockets.io.close(); // also closes the underlying http server
       await app.close().catch(() => undefined);
     },

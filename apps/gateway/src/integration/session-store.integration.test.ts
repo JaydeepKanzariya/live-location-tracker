@@ -86,18 +86,48 @@ describe('RedisDedupeStore (real Redis)', () => {
   it('lets exactly one of many concurrent callers claim an id', async () => {
     const dedupe = new RedisDedupeStore(redis, 60);
     const id = crypto.randomUUID();
-    const results = await Promise.all(Array.from({ length: 20 }, () => dedupe.claim(id)));
-    expect(results.filter(Boolean)).toHaveLength(1);
+    const results = await Promise.all(Array.from({ length: 20 }, () => dedupe.claim('u1', id)));
+    expect(results.filter((r) => r === 'claimed')).toHaveLength(1);
+    expect(results.filter((r) => r === 'pending')).toHaveLength(19); // the others see it in flight
   });
 
-  it('allows a claim again after release, and expires on its own', async () => {
+  it('moves from pending to done, and a finished id is a true duplicate', async () => {
+    const dedupe = new RedisDedupeStore(redis, 60);
+    const id = crypto.randomUUID();
+    expect(await dedupe.claim('u1', id)).toBe('claimed');
+    expect(await dedupe.claim('u1', id)).toBe('pending'); // first attempt still in flight
+    await dedupe.complete('u1', id);
+    expect(await dedupe.claim('u1', id)).toBe('done');
+  });
+
+  it('allows a claim again after release, and a finished id expires on its own', async () => {
     const dedupe = new RedisDedupeStore(redis, 1);
     const id = crypto.randomUUID();
-    expect(await dedupe.claim(id)).toBe(true);
-    await dedupe.release(id);
-    expect(await dedupe.claim(id)).toBe(true);
+    expect(await dedupe.claim('u1', id)).toBe('claimed');
+    await dedupe.release('u1', id);
+    expect(await dedupe.claim('u1', id)).toBe('claimed');
+    await dedupe.complete('u1', id);
+    expect(await dedupe.claim('u1', id)).toBe('done');
     await new Promise((r) => setTimeout(r, 1_300));
-    expect(await dedupe.claim(id)).toBe(true); // TTL ran out
+    expect(await dedupe.claim('u1', id)).toBe('claimed'); // TTL ran out
+  });
+
+  it('a pending claim expires quickly if the pod died before completing or releasing it', async () => {
+    const dedupe = new RedisDedupeStore(redis, 60, 1);
+    const id = crypto.randomUUID();
+    expect(await dedupe.claim('u1', id)).toBe('claimed'); // ...and the pod "dies" here
+    expect(await dedupe.claim('u1', id)).toBe('pending');
+    await new Promise((r) => setTimeout(r, 1_300));
+    expect(await dedupe.claim('u1', id)).toBe('claimed'); // the retry is let through
+  });
+
+  it('keys are scoped per user: the same eventId from two users does not collide', async () => {
+    const dedupe = new RedisDedupeStore(redis, 60);
+    const id = crypto.randomUUID();
+    expect(await dedupe.claim('alice', id)).toBe('claimed');
+    expect(await dedupe.claim('bob', id)).toBe('claimed');
+    expect(await redis.exists(`loc:dedupe:alice:${id}`)).toBe(1);
+    expect(await redis.exists(`loc:dedupe:bob:${id}`)).toBe(1);
   });
 });
 

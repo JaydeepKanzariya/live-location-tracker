@@ -37,6 +37,7 @@ async function setup(limiter = new InMemoryRateLimiter({ refillPerSec: 1, burst:
     limiter,
     topic: 'location-updates',
     maxClockSkewMs: 60_000,
+    maxAgeMs: 60_000,
     logger: createLogger({ service: 'test', level: 'silent' }),
     now: () => NOW,
   });
@@ -87,6 +88,7 @@ describe('location pipeline', () => {
     ['unknown key', { extra: 1 }],
     ['negative accuracy', { accuracyM: -5 }],
     ['clock far in the future', { occurredAt: NOW + 10 * 60_000 }],
+    ['older than the max age (replayed recording)', { occurredAt: NOW - 60_001 }],
   ])('INVALID: %s is rejected and nothing is produced', async (_name, override) => {
     const { handle, received } = await setup();
     const ack = await handle(alice, validPayload(override));
@@ -132,6 +134,103 @@ describe('location pipeline', () => {
     const again = await handle(alice, retried); // same eventId
     expect(again).toMatchObject({ ok: true, partition: expect.any(Number) });
     expect(received).toHaveLength(2);
+  });
+
+  it('AGE: exactly at the max age is accepted, one millisecond older is not', async () => {
+    const { handle, received } = await setup();
+    expect(await handle(alice, validPayload({ occurredAt: NOW - 60_000 }))).toMatchObject({ ok: true });
+    expect(await handle(alice, validPayload({ occurredAt: NOW - 60_001 }))).toEqual({
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+    });
+    expect(received).toHaveLength(1);
+  });
+
+  it('IN-FLIGHT: a retry that arrives while the first attempt is still publishing is told to retry, not "duplicate"', async () => {
+    const { handle, bus, received } = await setup();
+    const realPublish = bus.publish.bind(bus);
+    let failFirst!: (err: Error) => void;
+    vi.spyOn(bus, 'publish').mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failFirst = reject;
+        }),
+    );
+    const payload = validPayload();
+
+    const first = handle(alice, payload); // stuck inside publish
+    await vi.waitFor(() => expect(failFirst).toBeTypeOf('function'));
+
+    // The retry must NOT be acked as a duplicate: the first attempt may still fail.
+    expect(await handle(alice, payload)).toEqual({
+      ok: false,
+      code: 'UNAVAILABLE',
+      retryAfterMs: 1_000,
+    });
+
+    failFirst(new Error('broker down'));
+    expect(await first).toEqual({ ok: false, code: 'UNAVAILABLE' });
+
+    // The first attempt failed, so the client's next retry goes through: nothing was lost.
+    vi.mocked(bus.publish).mockImplementation(realPublish);
+    expect(await handle(alice, payload)).toMatchObject({ ok: true, partition: expect.any(Number) });
+    expect(received).toHaveLength(1);
+  });
+
+  it('IN-FLIGHT: once the first attempt succeeded, later retries are true duplicates', async () => {
+    const { handle, received } = await setup();
+    const payload = validPayload();
+    await handle(alice, payload);
+    expect(await handle(alice, payload)).toEqual({ ok: true, duplicate: true });
+    expect(received).toHaveLength(1);
+  });
+
+  it('SCOPE: dedupe ids belong to one user, so bob cannot use alice\'s eventId to block or probe her', async () => {
+    const { handle, received } = await setup();
+    const payload = validPayload();
+    expect(await handle(alice, payload)).toMatchObject({ ok: true, partition: expect.any(Number) });
+    // Same eventId from another user is a different update, not a duplicate.
+    const bob: SessionUser = { sub: 'bob-sub', displayName: 'Bob' };
+    expect(await handle(bob, payload)).toMatchObject({ ok: true, partition: expect.any(Number) });
+    expect(received).toHaveLength(2);
+  });
+
+  it('a failure while remembering a produced update still acks success (it is in Kafka)', async () => {
+    const bus = new InMemoryEventBus(3);
+    await bus.connect();
+    const dedupe = new InMemoryDedupeStore();
+    vi.spyOn(dedupe, 'complete').mockRejectedValue(new Error('redis down'));
+    const handle = createLocationPipeline({
+      bus,
+      dedupe,
+      limiter: new InMemoryRateLimiter({ refillPerSec: 1, burst: 3 }, () => NOW),
+      topic: 'location-updates',
+      maxClockSkewMs: 60_000,
+      maxAgeMs: 60_000,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => NOW,
+    });
+    expect(await handle(alice, validPayload())).toMatchObject({ ok: true, partition: expect.any(Number) });
+  });
+
+  it('UNAVAILABLE: when the dedupe store itself fails the client gets UNAVAILABLE and nothing is produced', async () => {
+    const bus = new InMemoryEventBus(3);
+    await bus.connect();
+    const publish = vi.spyOn(bus, 'publish');
+    const dedupe = new InMemoryDedupeStore();
+    vi.spyOn(dedupe, 'claim').mockRejectedValue(new Error('redis down'));
+    const handle = createLocationPipeline({
+      bus,
+      dedupe,
+      limiter: new InMemoryRateLimiter({ refillPerSec: 1, burst: 3 }, () => NOW),
+      topic: 'location-updates',
+      maxClockSkewMs: 60_000,
+      maxAgeMs: 60_000,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => NOW,
+    });
+    expect(await handle(alice, validPayload())).toEqual({ ok: false, code: 'UNAVAILABLE' });
+    expect(publish).not.toHaveBeenCalled();
   });
 
   it('UNAVAILABLE: when Kafka fails the client gets UNAVAILABLE and the retry is not "duplicate"', async () => {

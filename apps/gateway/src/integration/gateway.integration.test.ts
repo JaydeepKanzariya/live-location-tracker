@@ -101,7 +101,23 @@ describe('Phase 1 exit checks', () => {
       const acks = await Promise.all(sockets.map((s) => sendUpdate(s, { eventId })));
       await sleep(50);
       expect(recordsBefore() - before).toBe(1);
-      expect(acks.filter((a) => a.ok && 'duplicate' in a)).toHaveLength(3);
+
+      // Exactly one attempt produced the record. The other three arrived while it was in flight
+      // (told to retry, not "duplicate": the first one might have failed) or just after it
+      // finished (a true duplicate). Which of the two depends on timing, so accept both.
+      expect(acks.filter((a) => a.ok && 'partition' in a)).toHaveLength(1);
+      const others = acks.filter((a) => !(a.ok && 'partition' in a));
+      expect(others).toHaveLength(3);
+      for (const a of others) {
+        const duplicate = a.ok && 'duplicate' in a;
+        const retryable = !a.ok && a.code === 'UNAVAILABLE' && (a.retryAfterMs ?? 0) > 0;
+        expect(duplicate || retryable).toBe(true);
+      }
+
+      // Once the first attempt is finished, a retry is a true duplicate and nothing is produced.
+      expect(await sendUpdate(sockets[0]!, { eventId })).toEqual({ ok: true, duplicate: true });
+      await sleep(50);
+      expect(recordsBefore() - before).toBe(1);
     });
 
     it('RATE LIMIT: 5 updates in a burst -> 3 accepted, 2 RATE_LIMITED with retryAfterMs', async () => {
@@ -297,6 +313,13 @@ describe('Phase 1 exit checks', () => {
         ['/map', '/map'],
         ['https://evil.example/x', '/'],
         ['//evil.example', '/'],
+        // Control characters: a browser deletes the tab/newline and reads "//evil.com".
+        // The query string "?returnTo=/%09/evil.com" decodes to "/<TAB>/evil.com" on the server.
+        ['/\t/evil.com', '/'],
+        ['/\n/evil.com', '/'],
+        ['/\\evil.com', '/'],
+        // The literal text "%09" (encoded twice) stays an ordinary path on this site.
+        ['/%09/evil.com', '/%09/evil.com'],
       ] as const) {
         const start = await fetch(`${pod.baseUrl}/auth/login?returnTo=${encodeURIComponent(returnTo)}`, {
           redirect: 'manual',
@@ -353,5 +376,105 @@ describe('Phase 1 exit checks', () => {
     expect(res.headers.get('x-content-type-options')).toBe('nosniff');
     expect(res.headers.get('permissions-policy')).toBe('geolocation=(self)');
     expect(APP_URL).toBeTruthy();
+  });
+});
+
+describe('production cookies', () => {
+  const PROD_URL = 'https://tracker.example.com';
+  let prod: Pod;
+
+  beforeAll(async () => {
+    prod = await env.addPod('gateway-prod', {
+      NODE_ENV: 'production',
+      APP_BASE_URL: PROD_URL,
+      CORS_ALLOWED_ORIGINS: PROD_URL,
+      OIDC_ISSUER_URL: 'https://idp.test/realms/tracker',
+      SESSION_SECRET: 'a-long-random-production-secret-for-tests',
+      SESSION_ENCRYPTION_KEY: 'ab'.repeat(32),
+      OIDC_CLIENT_SECRET: 'real-client-secret',
+    });
+  });
+
+  /** Splits one Set-Cookie header into its name, value and the lower-cased attribute list. */
+  function parseSetCookie(header: string) {
+    const [pair, ...attrs] = header.split(';').map((p) => p.trim());
+    const [name, ...value] = pair!.split('=');
+    return { name: name!, value: value.join('='), attrs: attrs.map((a) => a.toLowerCase()) };
+  }
+
+  function expectHostPrefixAttributes(attrs: string[]) {
+    expect(attrs).toContain('secure');
+    expect(attrs).toContain('httponly');
+    expect(attrs).toContain('samesite=lax');
+    expect(attrs).toContain('path=/');
+    expect(attrs.some((a) => a.startsWith('domain'))).toBe(false); // __Host- forbids Domain
+  }
+
+  it('the login-state cookie is __Host-oidc-state with Secure; HttpOnly; SameSite=Lax; Path=/; no Domain', async () => {
+    const start = await fetch(`${prod.baseUrl}/auth/login`, { redirect: 'manual' });
+    const cookies = start.headers.getSetCookie().map(parseSetCookie);
+    expect(cookies.map((c) => c.name)).toEqual(['__Host-oidc-state']);
+    expectHostPrefixAttributes(cookies[0]!.attrs);
+  });
+
+  it('the session cookie is __Host-sid with Secure; HttpOnly; SameSite=Lax; Path=/; no Domain', async () => {
+    const start = await fetch(`${prod.baseUrl}/auth/login`, { redirect: 'manual' });
+    const state = new URL(start.headers.get('location')!).searchParams.get('state')!;
+    const cb = await fetch(`${prod.baseUrl}/auth/callback?code=pat&state=${state}`, {
+      redirect: 'manual',
+      headers: { cookie: cookieHeader(start.headers.getSetCookie()) },
+    });
+    expect(cb.status).toBe(302);
+    const cookies = cb.headers.getSetCookie().map(parseSetCookie);
+    const session = cookies.find((c) => c.name === '__Host-sid');
+    expect(session).toBeDefined();
+    expect(session!.value.length).toBeGreaterThan(20);
+    expectHostPrefixAttributes(session!.attrs);
+    // And the plain development names are not used at all in production.
+    expect(cookies.some((c) => c.name === 'sid' || c.name === 'oidc-state')).toBe(false);
+    // The login-state cookie is cleared with the same attributes the browser needs to match it.
+    const cleared = cookies.find((c) => c.name === '__Host-oidc-state');
+    expect(cleared).toBeDefined();
+    expectHostPrefixAttributes(cleared!.attrs);
+  });
+
+  it('only the production origin is allowed on sockets (the development origin is not)', async () => {
+    const start = await fetch(`${prod.baseUrl}/auth/login`, { redirect: 'manual' });
+    const state = new URL(start.headers.get('location')!).searchParams.get('state')!;
+    const cb = await fetch(`${prod.baseUrl}/auth/callback?code=pat&state=${state}`, {
+      redirect: 'manual',
+      headers: { cookie: cookieHeader(start.headers.getSetCookie()) },
+    });
+    const sid = cookieHeader(cb.headers.getSetCookie())
+      .split('; ')
+      .find((c) => c.startsWith('__Host-sid='))!;
+
+    const allowed = env.socket(prod, { cookie: sid, origin: PROD_URL });
+    expect(((await once(allowed, 'session:ready')) as { user: { sub: string } }).user.sub).toBe('pat-sub');
+
+    const dev = env.socket(prod, { cookie: sid, origin: ORIGIN });
+    await once(dev, 'connect_error');
+    expect(dev.connected).toBe(false);
+  });
+});
+
+describe('graceful shutdown', () => {
+  it('readyz goes 503, clients get server:draining, then sockets are closed', async () => {
+    const draining = await env.addPod('gateway-draining', {}, { drainMs: 400 });
+    const cookie = await env.login(draining, 'dana');
+    const socket = await env.connected(draining, cookie);
+    const warned = once(socket, 'server:draining');
+    const closed = once(socket, 'disconnect');
+
+    const stopping = draining.gateway.stop();
+    await warned; // clients are told first...
+    expect(socket.connected).toBe(true); // ...and are not cut off immediately
+    // The server keeps answering during the drain, but says it is no longer ready.
+    const ready = await fetch(`${draining.baseUrl}/readyz`);
+    expect(ready.status).toBe(503);
+    expect(await ready.json()).toEqual({ status: 'draining' });
+
+    await closed;
+    await stopping;
   });
 });
