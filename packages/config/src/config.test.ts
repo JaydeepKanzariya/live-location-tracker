@@ -16,6 +16,9 @@ describe('@llt/config', () => {
     expect(cfg.LOCATION_HEARTBEAT_MS).toBe(15_000);
     expect(cfg.LOCATION_STALE_AFTER_MS).toBe(30_000);
     expect(cfg.LOCATION_CLIENT_REMOVE_MS).toBe(35_000);
+    expect(cfg.LOCATION_MAX_SPEED_MPS).toBe(300);
+    expect(cfg.LOCATION_LAST_TTL_SEC).toBe(60);
+    expect(cfg.LOCATION_DISCONNECT_GRACE_MS).toBe(5_000);
   });
 
   it('parses comma-separated brokers and boolean flags', () => {
@@ -44,9 +47,12 @@ describe('@llt/config', () => {
       OIDC_ISSUER_URL: 'https://auth.example.com/realms/tracker',
       APP_BASE_URL: 'https://tracker.example.com',
       CORS_ALLOWED_ORIGINS: 'https://tracker.example.com',
+      DATABASE_URL: 'postgres://prod_user:strong_password@timescaledb:5432/tracker',
+      REDIS_URL: 'redis://:strong_password@redis:6379',
+      KAFKA_BROKERS: 'kafka:29092',
     };
 
-    it('accepts production when real secrets are set, and defaults OIDC_ALLOW_INSECURE to false', () => {
+    it('accepts production when real secrets and non-localhost backends are set, and defaults OIDC_ALLOW_INSECURE to false', () => {
       const cfg = loadConfig(GatewayEnvSchema, realSecrets);
       expect(cfg.OIDC_ALLOW_INSECURE).toBe(false);
     });
@@ -55,14 +61,66 @@ describe('@llt/config', () => {
       expect(loadConfig(GatewayEnvSchema, {}).OIDC_ALLOW_INSECURE).toBe(true);
     });
 
-    it.each(['SESSION_SECRET', 'SESSION_ENCRYPTION_KEY', 'OIDC_CLIENT_SECRET'] as const)(
-      'rejects the published dev default for %s in production',
-      (key) => {
-        const env: Record<string, string> = { ...realSecrets };
-        delete env[key];
-        expect(() => loadConfig(GatewayEnvSchema, env)).toThrow(new RegExp(key));
-      },
-    );
+    it.each([
+      'SESSION_SECRET',
+      'SESSION_ENCRYPTION_KEY',
+      'OIDC_CLIENT_SECRET',
+      'DATABASE_URL',
+      'REDIS_URL',
+    ] as const)('rejects the published dev default for %s in production', (key) => {
+      const env: Record<string, string> = { ...realSecrets };
+      delete env[key];
+      expect(() => loadConfig(GatewayEnvSchema, env)).toThrow(new RegExp(key));
+    });
+
+    it.each([
+      ['DATABASE_URL', 'postgres://prod:pw@localhost:5432/tracker'],
+      ['DATABASE_URL', 'postgres://prod:pw@127.0.0.1:5432/tracker'],
+      ['REDIS_URL', 'redis://:pw@localhost:6379'],
+      ['REDIS_URL', 'redis://:pw@127.0.0.1:6379'],
+      ['KAFKA_BROKERS', 'localhost:9092'],
+      ['KAFKA_BROKERS', 'kafka:29092,127.0.0.1:9092'],
+    ])('rejects localhost backend %s="%s" in production', (key, value) => {
+      expect(() => loadConfig(GatewayEnvSchema, { ...realSecrets, [key]: value })).toThrow(
+        new RegExp(key),
+      );
+    });
+
+    it('enforces DATABASE_URL and KAFKA_BROKERS production guards on history-writer', () => {
+      expect(() => loadConfig(HistoryWriterEnvSchema, { NODE_ENV: 'production' })).toThrow(
+        /DATABASE_URL/,
+      );
+      expect(() =>
+        loadConfig(HistoryWriterEnvSchema, {
+          NODE_ENV: 'production',
+          DATABASE_URL: 'postgres://prod:pw@timescaledb:5432/tracker',
+        }),
+      ).toThrow(/KAFKA_BROKERS/);
+      const ok = loadConfig(HistoryWriterEnvSchema, {
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://prod:pw@timescaledb:5432/tracker',
+        KAFKA_BROKERS: 'kafka:29092',
+      });
+      expect(ok.KAFKA_BROKERS).toEqual(['kafka:29092']);
+    });
+
+    it('enforces REDIS_URL and KAFKA_BROKERS production guards on presence-projector', () => {
+      expect(() => loadConfig(PresenceProjectorEnvSchema, { NODE_ENV: 'production' })).toThrow(
+        /REDIS_URL/,
+      );
+      expect(() =>
+        loadConfig(PresenceProjectorEnvSchema, {
+          NODE_ENV: 'production',
+          REDIS_URL: 'redis://:pw@redis:6379',
+        }),
+      ).toThrow(/KAFKA_BROKERS/);
+      const ok = loadConfig(PresenceProjectorEnvSchema, {
+        NODE_ENV: 'production',
+        REDIS_URL: 'redis://:pw@redis:6379',
+        KAFKA_BROKERS: 'kafka:29092',
+      });
+      expect(ok.PRESENCE_USER_TTL_SEC).toBe(35);
+    });
 
     it('rejects OIDC_ALLOW_INSECURE=true in production', () => {
       expect(() =>
@@ -139,5 +197,6 @@ describe('@llt/config', () => {
     const pp = loadConfig(PresenceProjectorEnvSchema, {});
     expect(pp.KAFKA_PRESENCE_GROUP).toBe('presence-projector');
     expect(pp.LOCATION_STALE_SWEEP_MS).toBe(5_000);
+    expect(pp.PRESENCE_USER_TTL_SEC).toBe(35);
   });
 });

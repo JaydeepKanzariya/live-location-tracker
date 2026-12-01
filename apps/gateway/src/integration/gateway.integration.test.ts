@@ -392,6 +392,9 @@ describe('production cookies', () => {
       SESSION_SECRET: 'a-long-random-production-secret-for-tests',
       SESSION_ENCRYPTION_KEY: 'ab'.repeat(32),
       OIDC_CLIENT_SECRET: 'real-client-secret',
+      DATABASE_URL: 'postgres://prod_user:strong_pw@timescaledb:5432/tracker',
+      REDIS_URL: 'redis://:strong_pw@redis:6379',
+      KAFKA_BROKERS: 'kafka:29092',
     });
   });
 

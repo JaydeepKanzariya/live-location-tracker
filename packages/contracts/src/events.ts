@@ -89,9 +89,24 @@ export const PresenceOfflineEventSchema = z.strictObject({
 });
 export type PresenceOfflineEvent = z.infer<typeof PresenceOfflineEventSchema>;
 
+/**
+ * Emitted by presence-projector when a user's last location is older than the server
+ * stale threshold (30 s). Gateways consume it and notify sockets via `user:offline`.
+ */
+export const PresenceStaleEventSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  type: z.literal('presence.stale'),
+  eventId: z.uuid(),
+  occurredAt: z.number().int().nonnegative(),
+  userId: z.string().min(1).max(256),
+  lastSeenAt: z.number().int().nonnegative(),
+});
+export type PresenceStaleEvent = z.infer<typeof PresenceStaleEventSchema>;
+
 export const PresenceEventSchema = z.discriminatedUnion('type', [
   PresenceOnlineEventSchema,
   PresenceOfflineEventSchema,
+  PresenceStaleEventSchema,
 ]);
 export type PresenceEvent = z.infer<typeof PresenceEventSchema>;
 
