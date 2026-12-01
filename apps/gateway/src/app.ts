@@ -9,6 +9,8 @@ import type { Logger } from 'pino';
 import type { OidcProvider } from './auth/oidc.js';
 import { registerAuthRoutes, type CookieNames } from './auth/routes.js';
 import { Broadcaster } from './broadcaster.js';
+import { NoopGatewayDatabase, type GatewayDatabase } from './db/postgres.js';
+import { registerHistoryRoutes } from './history/routes.js';
 import { buildAllowedOrigins } from './http/origin.js';
 import { RedisDedupeStore, type DedupeStore } from './location/dedupe.js';
 import { createLocationPipeline } from './location/pipeline.js';
@@ -27,6 +29,8 @@ export interface GatewayDeps {
   bus: EventBus;
   oidc: OidcProvider;
   logger: Logger;
+  /** Postgres repository for login user upsert + history REST API (Noop default in Redis-only tests). */
+  db?: GatewayDatabase;
   /** Overridable for tests; default to the Redis implementations. */
   store?: SessionStore;
   dedupe?: DedupeStore;
@@ -66,6 +70,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
   const { names: cookieNames, secure } = cookieNamesFor(config);
   const allowedOrigins = buildAllowedOrigins(config.CORS_ALLOWED_ORIGINS, config.APP_BASE_URL);
 
+  const db = deps.db ?? new NoopGatewayDatabase();
   const store =
     deps.store ??
     new RedisSessionStore(redis, {
@@ -148,6 +153,8 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
   registerAuthRoutes(app, {
     store,
     oidc,
+    db,
+    defaultIssuer: config.OIDC_ISSUER_URL,
     logger,
     appBaseUrl: config.APP_BASE_URL,
     allowedOrigins,
@@ -158,6 +165,16 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     onSessionEnded: sockets.endSession,
   });
 
+  registerHistoryRoutes(app, {
+    store,
+    db,
+    bus,
+    plausibility,
+    lastLocationTopic: config.KAFKA_LAST_LOCATION_TOPIC,
+    sessionCookieName: cookieNames.session,
+    allowedOrigins,
+    logger,
+  });
 
   let draining = false;
   app.get('/healthz', async () => ({ status: 'ok' }));

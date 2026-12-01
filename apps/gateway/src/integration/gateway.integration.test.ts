@@ -571,4 +571,50 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
     await sleep(400);
     expect(offlineEvents).toEqual([{ userId: 'zoe-sub', reason: 'disconnected' }]);
   });
+
+  it('DB OUTAGE / HUNG AT LOGIN (A2): login completes immediately even when Postgres upsert rejects or never resolves', async () => {
+    const brokenDbPod = await env.addPod(
+      'gateway-broken-db',
+      {},
+      {
+        db: {
+          upsertUser: async () => {
+            throw new Error('ECONNREFUSED 127.0.0.1:5432');
+          },
+          getUserHistory: async () => [],
+          deleteUserHistory: async () => 0,
+          close: async () => {},
+        },
+      },
+    );
+    const cookie = await env.login(brokenDbPod, 'survivor');
+    expect(cookie).toContain('sid=');
+    expect((await fetch(`${brokenDbPod.baseUrl}/auth/me`, { headers: { cookie } })).status).toBe(
+      200,
+    );
+
+    // Hung DB stub whose `upsertUser` NEVER resolves: login must still complete well within 500 ms!
+    const hungDbPod = await env.addPod(
+      'gateway-hung-db',
+      {},
+      {
+        db: {
+          upsertUser: () => new Promise<void>(() => {}),
+          getUserHistory: async () => [],
+          deleteUserHistory: async () => 0,
+          close: async () => {},
+        },
+      },
+    );
+    const startedAt = Date.now();
+    const hungCookie = await env.login(hungDbPod, 'fastlogin');
+    const elapsedMs = Date.now() - startedAt;
+    expect(hungCookie).toContain('sid=');
+    expect(elapsedMs).toBeLessThan(500);
+    expect(
+      (await fetch(`${hungDbPod.baseUrl}/auth/me`, { headers: { cookie: hungCookie } })).status,
+    ).toBe(200);
+    // Let the 500 ms background deadline fire and clean up its timer cleanly
+    await sleep(550);
+  });
 });

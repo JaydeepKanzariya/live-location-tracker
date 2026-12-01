@@ -10,6 +10,7 @@ export interface LoginStart {
 
 export interface LoginResult {
   user: SessionUser;
+  issuer?: string;
   idToken: string | null;
   refreshToken: string | null;
 }
@@ -118,6 +119,7 @@ export class OpenIdClientProvider implements OidcProvider {
     if (!claims) throw new Error('identity provider returned no ID token');
     return {
       user: userFromClaims(claims),
+      issuer: cfg.serverMetadata().issuer,
       idToken: tokens.id_token ?? null,
       refreshToken: tokens.refresh_token ?? null,
     };

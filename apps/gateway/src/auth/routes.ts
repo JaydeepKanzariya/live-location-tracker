@@ -2,6 +2,7 @@ import { hashUserId } from '@llt/observability';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Logger } from 'pino';
 import { encryptSecret } from '../crypto.js';
+import type { GatewayDatabase } from '../db/postgres.js';
 import { isAllowedOrigin, safeReturnTo } from '../http/origin.js';
 import type { SessionRecord, SessionStore } from '../session/session-store.js';
 import type { OidcProvider } from './oidc.js';
@@ -14,6 +15,10 @@ export interface CookieNames {
 export interface AuthRoutesDeps {
   store: SessionStore;
   oidc: OidcProvider;
+  db?: GatewayDatabase;
+  defaultIssuer?: string;
+  /** Deadline (ms) before logging WARN on a hung background `upsertUser` call (default 500 ms). */
+  upsertTimeoutMs?: number;
   logger: Logger;
   appBaseUrl: string;
   allowedOrigins: Set<string>;
@@ -88,6 +93,40 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         codeVerifier: pending.codeVerifier,
         nonce: pending.nonce,
       });
+
+      // Mirror user identity into Postgres (`users` table) in the background (NOT awaited on the
+      // login redirect path) raced against a short deadline so neither a stopped nor a hung
+      // Postgres connection can ever delay or break login (A2 / Exit Check 2).
+      if (deps.db) {
+        const db = deps.db;
+        const upsertDeadlineMs = deps.upsertTimeoutMs ?? 500;
+        let timeoutHandle: NodeJS.Timeout | undefined;
+        const deadline = new Promise<never>((_resolve, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error(`upsertUser timed out after ${upsertDeadlineMs}ms`)),
+            upsertDeadlineMs,
+          );
+          timeoutHandle.unref();
+        });
+        void Promise.race([
+          db.upsertUser({
+            id: result.user.sub,
+            issuer: result.issuer ?? deps.defaultIssuer ?? 'unknown',
+            displayName: result.user.displayName,
+            email: result.user.email,
+          }),
+          deadline,
+        ])
+          .catch((dbErr: unknown) => {
+            logger.warn(
+              { user: hashUserId(result.user.sub), err: errMessage(dbErr) },
+              'could not upsert user in postgres at login; session created anyway',
+            );
+          })
+          .finally(() => {
+            if (timeoutHandle) clearTimeout(timeoutHandle);
+          });
+      }
 
       // A brand-new session id is issued here, after login (prevents session fixation).
       const sessionId = await store.create({

@@ -8,6 +8,7 @@ import { io as connect, type Socket } from 'socket.io-client';
 import { buildGateway, type Gateway } from '../app.js';
 import type { LoginResult, LoginStart, OidcProvider } from '../auth/oidc.js';
 import { userFromClaims } from '../auth/oidc.js';
+import type { GatewayDatabase } from '../db/postgres.js';
 
 export const ORIGIN = 'http://localhost:5173';
 export const APP_URL = 'http://localhost:3000';
@@ -93,6 +94,7 @@ export class TestEnv {
       flushIntervalMs?: number;
       disconnectGraceMs?: number;
       drainMs?: number;
+      db?: GatewayDatabase;
     } = {},
   ): Promise<Pod> {
     const config = loadConfig(GatewayEnvSchema, {
@@ -110,6 +112,7 @@ export class TestEnv {
       redis,
       bus: this.bus,
       oidc: this.oidc,
+      ...(options.db ? { db: options.db } : {}),
       logger: createLogger({ service: `test:${instanceId}`, level: 'silent' }),
       sweepIntervalMs: options.sweepIntervalMs ?? 60_000,
       flushIntervalMs: options.flushIntervalMs ?? 50,
