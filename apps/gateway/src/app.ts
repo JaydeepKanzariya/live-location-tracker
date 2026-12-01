@@ -11,6 +11,7 @@ import { Broadcaster } from './broadcaster.js';
 import { buildAllowedOrigins } from './http/origin.js';
 import { RedisDedupeStore, type DedupeStore } from './location/dedupe.js';
 import { createLocationPipeline } from './location/pipeline.js';
+import { RedisPlausibilityStore, type PlausibilityStore } from './location/plausibility.js';
 import { RedisRateLimiter, type RateLimiter } from './ratelimit/token-bucket.js';
 import { RedisSessionStore, type SessionStore } from './session/session-store.js';
 import { attachSocketServer, type GatewayServer } from './socket/socket-server.js';
@@ -25,6 +26,7 @@ export interface GatewayDeps {
   store?: SessionStore;
   dedupe?: DedupeStore;
   limiter?: RateLimiter;
+  plausibility?: PlausibilityStore;
   /** Defaults: 5 s expiry sweep, 150 ms broadcast batching. Tests shorten them. */
   sweepIntervalMs?: number;
   flushIntervalMs?: number;
@@ -67,6 +69,8 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
   const dedupe = deps.dedupe ?? new RedisDedupeStore(redis, config.LOCATION_DEDUPE_TTL_SEC);
   // Plan: 1 update/s sustained, bursts of 3.
   const limiter = deps.limiter ?? new RedisRateLimiter(redis, { refillPerSec: 1, burst: 3 });
+  const plausibility =
+    deps.plausibility ?? new RedisPlausibilityStore(redis, config.LOCATION_LAST_TTL_SEC);
 
   // NOTE: request logging stays off on purpose: /auth/callback URLs carry a one-time OIDC code.
   // Fastify 5.12 deprecates this option (replacement: logController); revisit before Fastify 6.
@@ -81,9 +85,11 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     bus,
     dedupe,
     limiter,
+    plausibility,
     topic: config.KAFKA_TOPIC,
     maxClockSkewMs: config.LOCATION_MAX_CLOCK_SKEW_MS,
     maxAgeMs: config.LOCATION_MAX_AGE_MS,
+    maxSpeedMps: config.LOCATION_MAX_SPEED_MPS,
     logger,
   });
 

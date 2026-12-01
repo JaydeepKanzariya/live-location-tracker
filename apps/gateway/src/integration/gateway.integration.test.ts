@@ -481,3 +481,21 @@ describe('graceful shutdown', () => {
     await stopping;
   });
 });
+
+describe('Phase 2 gateway checks (plausibility)', () => {
+  it('PLAUSIBILITY: normal movement passes, teleport > 300 m/s is rejected over a real socket', async () => {
+    const cookie = await env.login(pod, 'uri');
+    const s = await env.connected(pod, cookie);
+    expect(await sendUpdate(s, { lat: 23.0225, lng: 72.5714 })).toMatchObject({ ok: true });
+    // ~22 m step -> plausible
+    expect(await sendUpdate(s, { lat: 23.0227, lng: 72.5714 })).toMatchObject({ ok: true });
+    // Teleport ~440 km to Mumbai -> rejected before Kafka
+    const before = recordsBefore();
+    expect(await sendUpdate(s, { lat: 19.076, lng: 72.8777 })).toEqual({
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+    });
+    await sleep(50);
+    expect(recordsBefore()).toBe(before);
+  });
+});

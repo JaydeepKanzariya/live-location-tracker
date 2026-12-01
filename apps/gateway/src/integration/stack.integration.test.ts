@@ -219,12 +219,24 @@ describe('real Kafka (idempotent producer via the configured driver)', () => {
     expect(env.records.filter((r) => r.value?.includes(eventId))).toHaveLength(0);
   });
 
-  it('BROADCAST: bob sees alice move, delivered through Kafka and the broadcaster consumer', async () => {
+  it('BROADCAST: bob sees alice move, delivered through Kafka and the broadcaster consumer, while a teleport is rejected', async () => {
     const [alice, bob] = [await loggedInSocket('alice'), await loggedInSocket('bob')];
     const batch = once(bob.socket, 'location:batch', 15_000) as Promise<PresenceEntry[]>;
     await sleep(500);
-    await sendUpdate(alice.socket, { lat: 23.5, lng: 72.9 });
+    // Realistic ~140 m move from (23.0225, 72.5714) passes plausibility and broadcasts via Kafka
+    expect(await sendUpdate(alice.socket, { lat: 23.0235, lng: 72.5722 })).toMatchObject({
+      ok: true,
+    });
     const entries = await batch;
-    expect(entries.find((e) => e.userId === alice.sub)).toMatchObject({ lat: 23.5, lng: 72.9 });
+    expect(entries.find((e) => e.userId === alice.sub)).toMatchObject({
+      lat: 23.0235,
+      lng: 72.5722,
+    });
+
+    // Teleporting ~62 km right afterwards is rejected at the gateway before Kafka
+    expect(await sendUpdate(alice.socket, { lat: 23.5, lng: 72.9 })).toEqual({
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+    });
   });
 });
