@@ -60,14 +60,23 @@ jobs:
       - name: Build shared packages
         run: npm run v1:build
 
-      - name: Integration tests (Testcontainers)
+      - name: Integration tests — gateway (Testcontainers)
         run: npm run test:integration -w @llt/gateway
+
+      - name: Integration tests — history-writer (Testcontainers TimescaleDB)
+        run: npm run test:integration -w @llt/history-writer
+
+      - name: Integration tests — presence-projector (Testcontainers Redis)
+        run: npm run test:integration -w @llt/presence-projector
 
       - name: Start infrastructure
         run: docker compose -f infra/compose/docker-compose.yml up -d
 
       - name: Wait for infrastructure
         run: bash infra/compose/smoke-test.sh
+
+      - name: Apply Drizzle database migrations
+        run: npm run v1:db:migrate
 
       - name: Full-stack tests (real Keycloak + Kafka)
         run: npm run test:stack -w @llt/gateway
