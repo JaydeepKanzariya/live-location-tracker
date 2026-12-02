@@ -80,6 +80,23 @@ describe('RedisSessionStore (real Redis)', () => {
     expect(await store.takePending('state-1')).toBeNull();
     expect(await store.takePending('never-saved')).toBeNull();
   });
+
+  it('[B3] takePending treats corrupt JSON as missing and logs a warning instead of throwing', async () => {
+    const warnings: string[] = [];
+    const store = new RedisSessionStore(redis, {
+      idleTtlMs: 60_000,
+      maxAgeMs: 600_000,
+      secret: 's',
+      logger: {
+        warn: (msg: unknown) => {
+          warnings.push(String(msg));
+        },
+      } as never,
+    });
+    await redis.set('oidc:pending:corrupt-state', '{not-valid-json');
+    expect(await store.takePending('corrupt-state')).toBeNull();
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
+  });
 });
 
 describe('RedisDedupeStore (real Redis)', () => {
