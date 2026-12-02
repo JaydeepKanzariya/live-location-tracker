@@ -23,8 +23,20 @@ function chunkArray<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
+export interface PostgresHistoryRepositoryOptions {
+  /**
+   * @internal Test-only concurrency hook invoked inside `writeBatch`'s transaction right AFTER
+   * `SELECT ... FOR SHARE` on `users` and BEFORE inserting rows. Used to deterministically
+   * interleave a concurrent `DELETE /api/locations/history` transaction in integration tests.
+   */
+  onAfterLockUsersBeforeInsert?: () => Promise<void> | void;
+}
+
 export class PostgresHistoryRepository implements HistoryRepository {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly options: PostgresHistoryRepositoryOptions = {},
+  ) {}
 
   /**
    * Seeds the per-user downsampling state on process startup, partition rebalance, or LRU eviction.
@@ -78,9 +90,20 @@ export class PostgresHistoryRepository implements HistoryRepository {
       // `ON CONFLICT (id) DO NOTHING` never overwrites real OIDC claims or `erased_at`.
       await this.insertFallbackUsers(client, plan.historyRows, plan.latestRows);
 
-      // Right-to-erasure guard: skip any lagged or replayed Kafka event whose `recorded_at` is
-      // at or before the user's `users.erased_at` marker set by `DELETE /api/locations/history`.
-      const erasedByUser = await this.loadErasedCutoffs(client, plan.historyRows, plan.latestRows);
+      // Right-to-erasure guard: take `FOR SHARE` row locks on every affected `users` row in
+      // deterministic `ORDER BY id` order so this batch serializes with any concurrent
+      // `DELETE /api/locations/history` (`ON CONFLICT DO UPDATE` FOR UPDATE lock).
+      const erasedByUser = await this.lockAndLoadErasedCutoffs(
+        client,
+        plan.historyRows,
+        plan.latestRows,
+      );
+
+      // Test-only concurrency hook (unused in production).
+      if (this.options.onAfterLockUsersBeforeInsert) {
+        await this.options.onAfterLockUsersBeforeInsert();
+      }
+
       const historyRows = plan.historyRows.filter((row) => {
         const erasedAtMs = erasedByUser.get(row.userId);
         return erasedAtMs === undefined || row.recordedAt.getTime() > erasedAtMs;
@@ -111,7 +134,7 @@ export class PostgresHistoryRepository implements HistoryRepository {
     }
   }
 
-  private async loadErasedCutoffs(
+  private async lockAndLoadErasedCutoffs(
     client: pg.PoolClient,
     historyRows: readonly HistoryRow[],
     latestRows: readonly LatestLocationRow[],
@@ -121,17 +144,23 @@ export class PostgresHistoryRepository implements HistoryRepository {
     for (const r of latestRows) userIds.add(r.userId);
     if (userIds.size === 0) return new Map();
 
-    const { rows } = await client.query<{ id: string; erased_at: Date }>(
+    // Lock ALL affected user rows (even when `erased_at IS NULL`) so a concurrent erase waits
+    // until our transaction commits (and then deletes any rows we inserted), or our `FOR SHARE`
+    // waits until the erase commits and reads the new `erased_at`.
+    const { rows } = await client.query<{ id: string; erased_at: Date | null }>(
       `SELECT id, erased_at
        FROM users
        WHERE id = ANY($1::text[])
-         AND erased_at IS NOT NULL`,
-      [[...userIds]],
+       ORDER BY id
+       FOR SHARE`,
+      [[...userIds].sort()],
     );
 
     const out = new Map<string, number>();
     for (const row of rows) {
-      out.set(row.id, row.erased_at.getTime());
+      if (row.erased_at !== null) {
+        out.set(row.id, row.erased_at.getTime());
+      }
     }
     return out;
   }
@@ -146,7 +175,7 @@ export class PostgresHistoryRepository implements HistoryRepository {
     for (const row of latestRows) byUser.set(row.userId, row.displayName);
     if (byUser.size === 0) return;
 
-    const entries = [...byUser.entries()];
+    const entries = [...byUser.entries()].sort(([a], [b]) => a.localeCompare(b));
     for (const chunk of chunkArray(entries, MAX_ROWS_PER_STATEMENT)) {
       const params: unknown[] = [];
       const placeholders = chunk.map(([userId, displayName], idx) => {
@@ -184,7 +213,7 @@ export class PostgresHistoryRepository implements HistoryRepository {
         row.kafkaPartition,
         row.kafkaOffset.toString(),
       );
-      return `($${b + 1}, $${b + 2}, $${b + 3}::uuid, ST_SetSRID(ST_MakePoint($${b + 4}, $${b + 5}), 4326)::geography, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10}, $${b + 11}::bigint)`;
+      return `($${b + 1}::timestamptz, $${b + 2}::text, $${b + 3}::uuid, ST_SetSRID(ST_MakePoint($${b + 4}::double precision, $${b + 5}::double precision), 4326)::geography, $${b + 6}::real, $${b + 7}::real, $${b + 8}::real, $${b + 9}::text, $${b + 10}::smallint, $${b + 11}::bigint)`;
     });
 
     const res = await client.query(
@@ -193,7 +222,17 @@ export class PostgresHistoryRepository implements HistoryRepository {
          accuracy_m, speed_mps, heading_deg, source,
          kafka_partition, kafka_offset
        )
-       VALUES ${valuesSql.join(', ')}
+       SELECT
+         v.recorded_at, v.user_id, v.event_id, v.geom,
+         v.accuracy_m, v.speed_mps, v.heading_deg, v.source,
+         v.kafka_partition, v.kafka_offset
+       FROM (VALUES ${valuesSql.join(', ')}) AS v(
+         recorded_at, user_id, event_id, geom,
+         accuracy_m, speed_mps, heading_deg, source,
+         kafka_partition, kafka_offset
+       )
+       JOIN users u ON u.id = v.user_id
+       WHERE u.erased_at IS NULL OR v.recorded_at > u.erased_at
        ON CONFLICT (user_id, recorded_at, event_id) DO NOTHING`,
       params,
     );
@@ -209,12 +248,15 @@ export class PostgresHistoryRepository implements HistoryRepository {
     const valuesSql = rows.map((row, idx) => {
       const b = idx * 4;
       params.push(row.userId, row.lng, row.lat, row.recordedAt);
-      return `($${b + 1}, ST_SetSRID(ST_MakePoint($${b + 2}, $${b + 3}), 4326)::geography, $${b + 4}, now())`;
+      return `($${b + 1}::text, ST_SetSRID(ST_MakePoint($${b + 2}::double precision, $${b + 3}::double precision), 4326)::geography, $${b + 4}::timestamptz)`;
     });
 
     const res = await client.query(
       `INSERT INTO user_last_location (user_id, geom, recorded_at, updated_at)
-       VALUES ${valuesSql.join(', ')}
+       SELECT v.user_id, v.geom, v.recorded_at, now()
+       FROM (VALUES ${valuesSql.join(', ')}) AS v(user_id, geom, recorded_at)
+       JOIN users u ON u.id = v.user_id
+       WHERE u.erased_at IS NULL OR v.recorded_at > u.erased_at
        ON CONFLICT (user_id) DO UPDATE SET
          geom = EXCLUDED.geom,
          recorded_at = EXCLUDED.recorded_at,

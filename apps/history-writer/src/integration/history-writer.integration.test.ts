@@ -328,4 +328,156 @@ describe('history-writer integration (TimescaleDB + PostGIS)', () => {
     );
     expect(Number(histAfterNew.rows[0]!.count)).toBe(1);
   });
+
+  it('ERASURE RACE: interleaved DELETE and writeBatch with pre-erase points leave 0 rows in both lock orderings', async () => {
+    const runErase = async (userId: string): Promise<void> => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO users (id, issuer, display_name, erased_at)
+           VALUES ($1, 'unknown', $1, now())
+           ON CONFLICT (id) DO UPDATE SET
+             erased_at = GREATEST(COALESCE(users.erased_at, now()), now())`,
+          [userId],
+        );
+        await client.query('DELETE FROM location_history WHERE user_id = $1', [userId]);
+        await client.query('DELETE FROM user_last_location WHERE user_id = $1', [userId]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        client.release();
+      }
+    };
+
+    const dbNowMs = (
+      await pool.query<{ now: Date }>('SELECT now() AS now')
+    ).rows[0]!.now.getTime();
+
+    // --- Interleaving 1: writeBatch locks users FOR SHARE first; concurrent erase starts right before INSERT ---
+    await pool.query(
+      `INSERT INTO users (id, issuer, display_name) VALUES ('alice-sub', 'keycloak', 'Alice')`,
+    );
+    let erasePromise: Promise<void> | undefined;
+    const racingRepo = new PostgresHistoryRepository(pool, {
+      onAfterLockUsersBeforeInsert: async () => {
+        erasePromise = runErase('alice-sub');
+        // Give the erase transaction time to attempt its users row lock (without FOR SHARE it
+        // would commit right here and writeBatch would re-insert the pre-erase row after!).
+        await new Promise((r) => setTimeout(r, 80));
+      },
+    });
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const writer1 = new HistoryWriter({
+      bus,
+      repo: racingRepo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+
+    await writer1.handleBatch({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages: [makeMessage(0, { userId: 'alice-sub', receivedAt: dbNowMs - 5_000 })],
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+    expect(erasePromise).toBeDefined();
+    await erasePromise;
+
+    const aliceHist = Number(
+      (
+        await pool.query<{ count: string }>(
+          'SELECT count(*) FROM location_history WHERE user_id = $1',
+          ['alice-sub'],
+        )
+      ).rows[0]!.count,
+    );
+    const aliceLatest = Number(
+      (
+        await pool.query<{ count: string }>(
+          'SELECT count(*) FROM user_last_location WHERE user_id = $1',
+          ['alice-sub'],
+        )
+      ).rows[0]!.count,
+    );
+    expect(aliceHist).toBe(0);
+    expect(aliceLatest).toBe(0);
+
+    // --- Interleaving 2: erase holds FOR UPDATE on users first; writeBatch blocks on FOR SHARE until COMMIT ---
+    await pool.query(
+      `INSERT INTO users (id, issuer, display_name) VALUES ('bob-sub', 'keycloak', 'Bob')`,
+    );
+    const eraseClient = await pool.connect();
+    let writer2Done = false;
+    let writer2Promise: Promise<void>;
+    try {
+      await eraseClient.query('BEGIN');
+      await eraseClient.query(
+        `INSERT INTO users (id, issuer, display_name, erased_at)
+         VALUES ('bob-sub', 'unknown', 'bob-sub', now())
+         ON CONFLICT (id) DO UPDATE SET
+           erased_at = GREATEST(COALESCE(users.erased_at, now()), now())`,
+      );
+      await eraseClient.query('DELETE FROM location_history WHERE user_id = $1', ['bob-sub']);
+      await eraseClient.query('DELETE FROM user_last_location WHERE user_id = $1', ['bob-sub']);
+
+      const writer2 = new HistoryWriter({
+        bus,
+        repo: new PostgresHistoryRepository(pool),
+        topic: TOPIC_NAMES.LOCATION_UPDATES,
+        groupId: 'location-db-writer',
+        batchMaxSize: 500,
+        downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+        logger: createLogger({ service: 'test', level: 'silent' }),
+      });
+      writer2Promise = writer2
+        .handleBatch({
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition: 0,
+          messages: [makeMessage(1, { userId: 'bob-sub', receivedAt: dbNowMs - 5_000 })],
+          commitOffset: async () => {},
+          pause: () => {},
+          resume: () => {},
+        })
+        .then(() => {
+          writer2Done = true;
+        });
+
+      // writer2 must remain blocked on FOR SHARE while eraseClient holds FOR UPDATE
+      await new Promise((r) => setTimeout(r, 80));
+      expect(writer2Done).toBe(false);
+
+      await eraseClient.query('COMMIT');
+    } finally {
+      eraseClient.release();
+    }
+    await writer2Promise!;
+
+    const bobHist = Number(
+      (
+        await pool.query<{ count: string }>(
+          'SELECT count(*) FROM location_history WHERE user_id = $1',
+          ['bob-sub'],
+        )
+      ).rows[0]!.count,
+    );
+    const bobLatest = Number(
+      (
+        await pool.query<{ count: string }>(
+          'SELECT count(*) FROM user_last_location WHERE user_id = $1',
+          ['bob-sub'],
+        )
+      ).rows[0]!.count,
+    );
+    expect(bobHist).toBe(0);
+    expect(bobLatest).toBe(0);
+  });
 });

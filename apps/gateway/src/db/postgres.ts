@@ -94,17 +94,22 @@ export class PostgresGatewayDatabase implements GatewayDatabase {
     }));
   }
 
-  async deleteUserHistory(userId: string, erasedAt = new Date()): Promise<number> {
+  async deleteUserHistory(userId: string, erasedAt?: Date): Promise<number> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      // Record `erased_at` so `history-writer` skips any pre-delete events still in Kafka lag.
+      // Record `erased_at` using the PostgreSQL clock (`now()`) so gateway pod clock skew cannot
+      // reject legitimate later updates; `ON CONFLICT DO UPDATE` acquires a FOR UPDATE row lock
+      // on `users(id)` that serializes with `history-writer`'s `SELECT ... FOR SHARE`.
       await client.query(
         `INSERT INTO users (id, issuer, display_name, erased_at)
-         VALUES ($1, 'unknown', $1, $2)
+         VALUES ($1, 'unknown', $1, COALESCE($2::timestamptz, now()))
          ON CONFLICT (id) DO UPDATE SET
-           erased_at = GREATEST(COALESCE(users.erased_at, EXCLUDED.erased_at), EXCLUDED.erased_at)`,
-        [userId, erasedAt],
+           erased_at = GREATEST(
+             COALESCE(users.erased_at, COALESCE($2::timestamptz, now())),
+             COALESCE($2::timestamptz, now())
+           )`,
+        [userId, erasedAt ?? null],
       );
       const hist = await client.query('DELETE FROM location_history WHERE user_id = $1', [userId]);
       await client.query('DELETE FROM user_last_location WHERE user_id = $1', [userId]);
