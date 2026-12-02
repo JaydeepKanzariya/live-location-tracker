@@ -260,4 +260,67 @@ describe('PresenceProjector (unit)', () => {
 
     await projector.stop();
   });
+
+  it('OFFLINE TOMBSTONE: ignores in-flight location-updates with receivedAt <= offline occurredAt, then accepts newer updates', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const store = new InMemoryPresenceProjectionStore();
+    const projector = new PresenceProjector({
+      bus,
+      store,
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      userTtlSec: 35,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => BASE_NOW + 10_000,
+    });
+    await projector.start();
+
+    // 1. User stops sharing at t=10s (offline event arrives first from presence-events).
+    await bus.publish({
+      topic: TOPIC_NAMES.PRESENCE_EVENTS,
+      key: 'alice-sub',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.offline',
+        eventId: crypto.randomUUID(),
+        occurredAt: BASE_NOW + 10_000,
+        userId: 'alice-sub',
+        reason: 'stopped',
+      }),
+    });
+
+    // 2. An in-flight location-update from t=9.5s (and t=10.0s) arrives AFTER the offline event.
+    await bus.publish({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      key: 'alice-sub',
+      value: JSON.stringify(locEvent({ receivedAt: BASE_NOW + 9_500 })),
+    });
+    await bus.publish({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      key: 'alice-sub',
+      value: JSON.stringify(locEvent({ receivedAt: BASE_NOW + 10_000 })),
+    });
+
+    expect(store.entries.has('alice-sub')).toBe(false);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.USER_LAST_LOCATION)).toHaveLength(0);
+    expect(projector.skippedOutOfOrder).toBe(2);
+
+    // 3. User starts sharing again at t=11s -> strictly newer than offlineAt -> reappears cleanly.
+    await bus.publish({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      key: 'alice-sub',
+      value: JSON.stringify(locEvent({ receivedAt: BASE_NOW + 11_000 })),
+    });
+
+    expect(store.entries.has('alice-sub')).toBe(true);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.USER_LAST_LOCATION)).toHaveLength(1);
+
+    await projector.stop();
+  });
+
 });

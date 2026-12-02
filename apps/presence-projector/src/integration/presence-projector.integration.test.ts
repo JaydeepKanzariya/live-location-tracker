@@ -222,4 +222,64 @@ describe('presence-projector integration (real Redis)', () => {
 
     await projector.stop();
   });
+
+  it('real Redis: writes offline tombstone with TTL so in-flight pre-offline locations do not resurrect a ghost marker', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const store = new RedisPresenceProjectionStore(redis, 90);
+    const projector = new PresenceProjector({
+      bus,
+      store,
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      userTtlSec: 35,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => BASE_NOW + 10_000,
+    });
+    await projector.start();
+
+    // Apply offline at t=10s first (simulating presence-events winning the cross-topic race).
+    const offlineEvt: PresenceOfflineEvent = {
+      schemaVersion: 1,
+      type: 'presence.offline',
+      eventId: crypto.randomUUID(),
+      occurredAt: BASE_NOW + 10_000,
+      userId: 'alice-sub',
+      reason: 'stopped',
+    };
+    await bus.publish({
+      topic: TOPIC_NAMES.PRESENCE_EVENTS,
+      key: 'alice-sub',
+      value: JSON.stringify(offlineEvt),
+    });
+
+    const tombstoneTtl = await redis.ttl(`${PRESENCE_KEYS.OFFLINE_PREFIX}alice-sub`);
+    expect(tombstoneTtl).toBeGreaterThan(60);
+    expect(tombstoneTtl).toBeLessThanOrEqual(90);
+
+    // Late in-flight location with receivedAt < offlineAt must NOT re-add Alice to Redis!
+    await bus.publish({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      key: 'alice-sub',
+      value: JSON.stringify(makeLocation({ receivedAt: BASE_NOW + 9_000 })),
+    });
+    expect(await redis.exists(`${PRESENCE_KEYS.USER_PREFIX}alice-sub`)).toBe(0);
+    expect(await redis.zscore(PRESENCE_KEYS.GEO, 'alice-sub')).toBeNull();
+    expect(await redis.zscore(PRESENCE_KEYS.LAST_SEEN, 'alice-sub')).toBeNull();
+
+    // A genuinely new location AFTER offlineAt clears the tombstone and puts Alice back online.
+    await bus.publish({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      key: 'alice-sub',
+      value: JSON.stringify(makeLocation({ receivedAt: BASE_NOW + 10_500 })),
+    });
+    expect(await redis.exists(`${PRESENCE_KEYS.USER_PREFIX}alice-sub`)).toBe(1);
+    expect(await redis.exists(`${PRESENCE_KEYS.OFFLINE_PREFIX}alice-sub`)).toBe(0);
+
+    await projector.stop();
+  });
 });

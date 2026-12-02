@@ -219,4 +219,46 @@ describe('Broadcaster', () => {
     expect(lateNowBroadcaster.emitted).toHaveLength(0);
     expect(lateNowBroadcaster.broadcaster.skippedStale).toBe(1);
   });
+
+  it('drops in-flight location-updates received at or before presence.offline occurredAt, then accepts newer updates', async () => {
+    const { bus, broadcaster, emitted } = await setup('broadcaster-offline-race', undefined, 10_000);
+
+    // 1. Offline arrives first from presence-events at t=8_000.
+    await bus.publish({
+      topic: 'presence-events',
+      key: 'alice',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.offline',
+        eventId: crypto.randomUUID(),
+        occurredAt: 8_000,
+        userId: 'alice',
+        reason: 'stopped',
+      }),
+    });
+
+    // 2. In-flight location-updates from t=7_500 and t=8_000 arrive afterward -> must be dropped.
+    await bus.publish({
+      topic: 'location-updates',
+      key: 'alice',
+      value: JSON.stringify(event('alice', 23.01, 7_500)),
+    });
+    await bus.publish({
+      topic: 'location-updates',
+      key: 'alice',
+      value: JSON.stringify(event('alice', 23.02, 8_000)),
+    });
+    broadcaster.flush();
+    expect(emitted.filter((e) => e.event === 'location:batch')).toHaveLength(0);
+
+    // 3. User starts sharing again at t=9_000 -> strictly newer than offlineAt -> emitted.
+    await bus.publish({
+      topic: 'location-updates',
+      key: 'alice',
+      value: JSON.stringify(event('alice', 23.03, 9_000)),
+    });
+    broadcaster.flush();
+    const batches = emitted.filter((e) => e.event === 'location:batch');
+    expect(batches).toHaveLength(1);
+  });
 });

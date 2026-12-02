@@ -60,12 +60,29 @@ export function toPresenceEntry(
  */
 export class Broadcaster {
   private pending = new Map<string, PresenceEntry>();
+  /** Short-lived offline tombstones (`userId -> offlineAtMs`) so in-flight pre-offline
+   *  `location-updates` from the other topic cannot resurrect a ghost marker on live maps. */
+  private readonly offlineTombstones = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private consumer: ConsumerHandle | undefined;
   /** How many records were skipped as too old (visible in tests and the stop() log). */
   skippedStale = 0;
 
   constructor(private readonly options: BroadcasterOptions) {}
+
+  private recordOfflineTombstone(userId: string, offlineAtMs: number, nowMs: number): void {
+    const prev = this.offlineTombstones.get(userId);
+    if (prev === undefined || offlineAtMs >= prev) {
+      this.offlineTombstones.set(userId, offlineAtMs);
+    }
+    // Keep tombstones bounded: drop entries older than 2x staleAfterMs (at least 120 s).
+    const ttlMs = Math.max(this.options.staleAfterMs * 2, 120_000);
+    if (this.offlineTombstones.size > 1_000) {
+      for (const [uid, ts] of this.offlineTombstones) {
+        if (nowMs - ts > ttlMs) this.offlineTombstones.delete(uid);
+      }
+    }
+  }
 
   async start(): Promise<void> {
     const { bus, topic, groupId, logger } = this.options;
@@ -97,12 +114,14 @@ export class Broadcaster {
         }
         if (presenceEvent.type === 'presence.offline') {
           this.pending.delete(presenceEvent.userId);
+          this.recordOfflineTombstone(presenceEvent.userId, presenceEvent.occurredAt, now);
           this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
             userId: presenceEvent.userId,
             reason: presenceEvent.reason,
           });
         } else if (presenceEvent.type === 'presence.stale') {
           this.pending.delete(presenceEvent.userId);
+          this.recordOfflineTombstone(presenceEvent.userId, presenceEvent.lastSeenAt, now);
           this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
             userId: presenceEvent.userId,
             reason: 'stale',
@@ -115,6 +134,15 @@ export class Broadcaster {
       if (now - event.receivedAt > this.options.staleAfterMs) {
         this.skippedStale += 1; // history is the history-writer's job, the live map skips it
         return;
+      }
+      const offlineAt = this.offlineTombstones.get(event.userId);
+      if (offlineAt !== undefined) {
+        if (event.receivedAt <= offlineAt) {
+          this.skippedStale += 1;
+          return;
+        }
+        // Strictly newer update after offline -> user resumed sharing.
+        this.offlineTombstones.delete(event.userId);
       }
       const entry = toPresenceEntry(event, msg);
       const current = this.pending.get(entry.userId);

@@ -5,7 +5,12 @@ export const PRESENCE_KEYS = {
   GEO: 'presence:geo',
   LAST_SEEN: 'presence:lastseen',
   USER_PREFIX: 'presence:user:',
+  OFFLINE_PREFIX: 'presence:offline:',
 } as const;
+
+/** Default offline tombstone TTL (2 min): comfortably above plausible Kafka lag so in-flight
+ *  `location-updates` from before stop/disconnect cannot resurrect a ghost marker. */
+export const DEFAULT_OFFLINE_TOMBSTONE_TTL_SEC = 120;
 
 export interface StaleUser {
   userId: string;
@@ -15,15 +20,16 @@ export interface StaleUser {
 export interface PresenceProjectionStore {
   /**
    * Atomically updates GEO, per-user hash (with TTL), and last-seen sorted set ONLY when
-   * `entry.receivedAt >= current receivedAt`. Returns `true` if applied, `false` if ignored
-   * as out-of-order.
+   * `entry.receivedAt >= current receivedAt` and `entry.receivedAt > offlineAt` tombstone.
+   * Returns `true` if applied, `false` if ignored as out-of-order or pre-offline.
    */
   upsertLocation(entry: PresenceEntry, userTtlSec: number): Promise<boolean>;
   /**
    * Removes user from GEO, hash, and last-seen ONLY if no newer location (`receivedAt > asOfMs`)
-   * has arrived since the offline/stale timestamp. Idempotent when called repeatedly.
+   * has arrived since the offline/stale timestamp, and writes a short-lived offline tombstone
+   * holding `asOfMs` so in-flight older `location-updates` cannot resurrect the user.
    */
-  removeIfNotNewer(userId: string, asOfMs: number): Promise<boolean>;
+  removeIfNotNewer(userId: string, asOfMs: number, tombstoneTtlSec?: number): Promise<boolean>;
   /**
    * Read-only lookup of every user whose last-seen timestamp is `<= cutoffMs`.
    * Callers MUST publish `presence.stale` to Kafka BEFORE calling `removeIfNotNewer`, so a
@@ -33,10 +39,17 @@ export interface PresenceProjectionStore {
 }
 
 const UPSERT_SCRIPT = `
-local currentTs = tonumber(redis.call('HGET', KEYS[2], 'receivedAt'))
 local incomingTs = tonumber(ARGV[8])
+local offlineTs = tonumber(redis.call('GET', KEYS[4]))
+if offlineTs ~= nil and incomingTs <= offlineTs then
+  return 0
+end
+local currentTs = tonumber(redis.call('HGET', KEYS[2], 'receivedAt'))
 if currentTs ~= nil and incomingTs < currentTs then
   return 0
+end
+if offlineTs ~= nil then
+  redis.call('DEL', KEYS[4])
 end
 redis.call('GEOADD', KEYS[1], ARGV[2], ARGV[1], ARGV[3])
 redis.call('HSET', KEYS[2],
@@ -65,6 +78,10 @@ local offlineTs = tonumber(ARGV[2])
 if currentTs ~= nil and currentTs > offlineTs then
   return 0
 end
+local existingOffline = tonumber(redis.call('GET', KEYS[4]))
+if existingOffline == nil or offlineTs >= existingOffline then
+  redis.call('SET', KEYS[4], tostring(offlineTs), 'EX', tonumber(ARGV[3]))
+end
 local removedLast = redis.call('ZREM', KEYS[3], ARGV[1])
 local removedGeo = redis.call('ZREM', KEYS[1], ARGV[1])
 local removedHash = redis.call('DEL', KEYS[2])
@@ -79,15 +96,19 @@ function encodeNullable(value: number | string | null | undefined): string {
 }
 
 export class RedisPresenceProjectionStore implements PresenceProjectionStore {
-  constructor(private readonly redis: Redis) {}
+  constructor(
+    private readonly redis: Redis,
+    private readonly defaultTombstoneTtlSec = DEFAULT_OFFLINE_TOMBSTONE_TTL_SEC,
+  ) {}
 
   async upsertLocation(entry: PresenceEntry, userTtlSec: number): Promise<boolean> {
     const applied = (await this.redis.eval(
       UPSERT_SCRIPT,
-      3,
+      4,
       PRESENCE_KEYS.GEO,
       `${PRESENCE_KEYS.USER_PREFIX}${entry.userId}`,
       PRESENCE_KEYS.LAST_SEEN,
+      `${PRESENCE_KEYS.OFFLINE_PREFIX}${entry.userId}`,
       String(entry.lat),
       String(entry.lng),
       entry.userId,
@@ -106,15 +127,21 @@ export class RedisPresenceProjectionStore implements PresenceProjectionStore {
     return applied === 1;
   }
 
-  async removeIfNotNewer(userId: string, asOfMs: number): Promise<boolean> {
+  async removeIfNotNewer(
+    userId: string,
+    asOfMs: number,
+    tombstoneTtlSec = this.defaultTombstoneTtlSec,
+  ): Promise<boolean> {
     const removed = (await this.redis.eval(
       REMOVE_IF_NOT_NEWER_SCRIPT,
-      3,
+      4,
       PRESENCE_KEYS.GEO,
       `${PRESENCE_KEYS.USER_PREFIX}${userId}`,
       PRESENCE_KEYS.LAST_SEEN,
+      `${PRESENCE_KEYS.OFFLINE_PREFIX}${userId}`,
       userId,
       String(asOfMs),
+      String(tombstoneTtlSec),
     )) as number;
     return removed === 1;
   }
@@ -140,20 +167,36 @@ export class RedisPresenceProjectionStore implements PresenceProjectionStore {
 
 export class InMemoryPresenceProjectionStore implements PresenceProjectionStore {
   readonly entries = new Map<string, PresenceEntry>();
+  readonly offlineTombstones = new Map<string, number>();
 
   async upsertLocation(entry: PresenceEntry, _userTtlSec: number): Promise<boolean> {
+    const offlineAt = this.offlineTombstones.get(entry.userId);
+    if (offlineAt !== undefined && entry.receivedAt <= offlineAt) {
+      return false;
+    }
     const existing = this.entries.get(entry.userId);
     if (existing && entry.receivedAt < existing.receivedAt) {
       return false;
+    }
+    if (offlineAt !== undefined) {
+      this.offlineTombstones.delete(entry.userId);
     }
     this.entries.set(entry.userId, entry);
     return true;
   }
 
-  async removeIfNotNewer(userId: string, asOfMs: number): Promise<boolean> {
+  async removeIfNotNewer(
+    userId: string,
+    asOfMs: number,
+    _tombstoneTtlSec?: number,
+  ): Promise<boolean> {
     const existing = this.entries.get(userId);
+    if (existing && existing.receivedAt > asOfMs) return false;
+    const prevOffline = this.offlineTombstones.get(userId);
+    if (prevOffline === undefined || asOfMs >= prevOffline) {
+      this.offlineTombstones.set(userId, asOfMs);
+    }
     if (!existing) return false;
-    if (existing.receivedAt > asOfMs) return false;
     this.entries.delete(userId);
     return true;
   }
