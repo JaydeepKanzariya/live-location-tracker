@@ -57,7 +57,7 @@ export const locationHistory = pgTable(
       name: 'location_history_pkey',
       columns: [table.userId, table.recordedAt, table.eventId],
     }),
-    index('location_history_user_recorded_idx').on(table.userId, table.recordedAt),
+    index('location_history_user_recorded_idx').on(table.userId, table.recordedAt.desc()),
   ],
 );
 
