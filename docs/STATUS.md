@@ -46,6 +46,10 @@
 | **B4** | `history-writer` DB backoff loop blocked `eachBatch` without heartbeating | Original 60 s outage run used `confluent` (C thread heartbeats). Running `KAFKA_DRIVER=kafkajs npm run test:stack -w @llt/gateway` before the fix **failed** `phase2-outage` (`141.6 s`, `finalGeoJson === null` after 30 s session timeout). Extended `BatchContext` with `heartbeat()`, called `heartbeat()` every `3 s` during backoff sleeps, and moved `commitOffset` outside the DB retry `try/catch`. Re-ran `test:stack`: **7/7 passed** on both `KAFKA_DRIVER=kafkajs` (`148.10 s`) and `KAFKA_DRIVER=confluent` (`138.86 s`) | `writer.test.ts` (heartbeat count assertion) + live `test:stack` on both drivers |
 | **B5** | `skippedOutOfOrder` from `planner.ts` was not accumulated or logged in `writer.ts` | Added `skippedOutOfOrderTotal` counter and `skippedOutOfOrder` debug log field in `writer.ts` (`docs/plan/09` defines no separate Prometheus metric for out-of-order skips) | `writer.test.ts` (`skippedOutOfOrderTotal === 1`) |
 | **R2-1** | Permanent PostgreSQL write errors (e.g. SQLSTATE class `22` data exception or `23` integrity constraint violation) were retried forever, blocking the partition | Added `isPermanentDbError` (SQLSTATE classes `21`/`22`/`23`, leaving deadlocks `40P01`/`40001`, shutdowns `57*`, and connection errors transient); single-record batches go straight to DLQ and multi-record batches isolate the offending row(s) to DLQ while persisting healthy rows and advancing offsets | `writer.test.ts` (SQLSTATE classifier + single-row `23514` DLQ/continue + 3-row batch `23503` isolation) |
+| **PR2-1** | Cross-topic race between `presence-events` (`presence.offline`) and in-flight `location-updates` could resurrect ghost markers in Redis and `Broadcaster` | Added short-lived per-user offline tombstones (`presence:offline:<sub>`, `120 s` TTL in Redis + bounded in-memory map in `Broadcaster`); both `UPSERT_SCRIPT` and `Broadcaster.onMessage` drop locations with `receivedAt <= offlineAt` and clear the tombstone on a strictly newer location | `projector.test.ts` + `presence-projector.integration.test.ts` (real Redis) + `broadcaster.test.ts` |
+| **PR2-2** | `presence:sockets:<sub>` integer counter drifted on >1 h tabs, failed connect increments, or pod crashes | Replaced with a per-user expiring Redis ZSET of `socketId` members (`60 s` lease TTL), refreshed by a `20 s` socket heartbeat; `unregisterSocket` runs only when registration succeeded | `gateway.integration.test.ts` (`SOCKET HEARTBEAT TTL` + `SOCKET FAILED REGISTER` on real Redis) |
+| **PR2-3** | Concurrent `DELETE /api/locations/history` and `history-writer` batch could race and leave pre-erase rows; pod-stamped `erased_at` varied across gateway pods | `deleteUserHistory` now stamps `erased_at` with PostgreSQL `now()` (consistent across pods, though pod-vs-DB clock skew remains — see Known limits); `PostgresHistoryRepository.writeBatch` takes `SELECT ... FOR SHARE` on affected `users` rows (`ORDER BY id`) and re-checks `erased_at` inside the `INSERT` source queries | `history-writer.integration.test.ts` (`ERASURE RACE`: both lock orderings interleaved on real TimescaleDB -> `0` rows remain) |
+| **PR2-4** | Drizzle schema declared `location_history_user_recorded_idx` ascending vs `DESC` in `0000_init.sql`; `parseTimestamp` accepted 10-digit epoch seconds; `projector.handleBatch` retried from index 0 | Updated `schema.ts` to `table.recordedAt.desc()`; restricted `parseTimestamp` to ISO-8601 or `>= 12`-digit epoch ms; tracked `nextIndex` in `projector.handleBatch` | `history/routes.test.ts` + `projector.test.ts` (`SINK RETRY RESUME`) |
 | **D** | CRLF noise in `package-lock.json` and uncommitted Phase 2 work | Added `.gitattributes` (`* text=auto eol=lf`), normalized repository text files and `package-lock.json` to LF (`i/lf w/lf`), and committed Phase 2 in focused conventional commits on `phase-2/pipelines` | `git ls-files --eol` + `git log main..HEAD` |
 
 ---
@@ -68,10 +72,10 @@
 ```bash
 npm install
 npm run v1:build && npm run v1:typecheck && npm run v1:lint
-npm run v1:test                                             # 181 unit tests across all packages (no Docker)
-npm run test:integration -w @llt/history-writer             # Testcontainers: TimescaleDB + PostGIS (4 tests)
-npm run test:integration -w @llt/presence-projector         # Testcontainers: Redis 7 (3 tests)
-npm run test:integration -w @llt/gateway                    # Testcontainers: Redis 7 + TimescaleDB (55 tests)
+npm run v1:test                                             # 185 unit tests across all packages (no Docker)
+npm run test:integration -w @llt/history-writer             # Testcontainers: TimescaleDB + PostGIS (5 tests)
+npm run test:integration -w @llt/presence-projector         # Testcontainers: Redis 7 (4 tests)
+npm run test:integration -w @llt/gateway                    # Testcontainers: Redis 7 + TimescaleDB (57 tests)
 npm run v1:infra:up
 "C:/Program Files/Git/bin/bash.exe" infra/compose/smoke-test.sh   # (in Git Bash: npm run v1:infra:smoke)
 npm run v1:db:migrate                                       # one-shot Drizzle migration (Timescale + PostGIS)
@@ -79,15 +83,15 @@ npm run test:stack -w @llt/gateway                          # real Keycloak + Ka
 npm test                                                    # untouched v0 prototype safety net (14 tests)
 ```
 
-### Verified locally on 2026-12-01 after review fixes (Windows 11, Node v24.22.1, Docker 29.9.3)
+### Verified locally on 2026-12-02 after PR #2 review fixes (Windows 11, Node v24.22.1, Docker 29.9.3)
 - `npm run v1:build`: **9/9** packages built cleanly.
 - `npm run v1:typecheck`: **13/13** tasks passed.
 - `npm run v1:lint`: **0 errors, 0 warnings**; Prettier clean on all Phase 2 files.
-- `npm run v1:test`: **181/181** unit tests passed (`gateway` 93, `config` 33, `contracts` 21, `history-writer` 13, `kafka` 12, `presence-projector` 5, `observability` 4).
+- `npm run v1:test`: **185/185** unit tests passed (`gateway` 95, `config` 33, `contracts` 21, `history-writer` 13, `kafka` 12, `presence-projector` 7, `observability` 4).
 - `test:integration`:
-  - `@llt/history-writer`: **4/4** passed (`146.20 s`, real `timescale/timescaledb-ha:pg17`).
-  - `@llt/presence-projector`: **3/3** passed (`42.26 s`, real `redis:7-alpine`).
-  - `@llt/gateway`: **55/55** passed across 3 files (`105.74 s`, real Redis + real TimescaleDB).
+  - `@llt/history-writer`: **5/5** passed (`58.55 s`, real `timescale/timescaledb-ha:pg17`).
+  - `@llt/presence-projector`: **4/4** passed (`43.60 s`, real `redis:7-alpine`).
+  - `@llt/gateway`: **57/57** passed across 3 files (`101.91 s`, real Redis + real TimescaleDB).
 - `npm run v1:db:migrate`: exited `0` (`database migrations applied`).
 - `npm run test:stack -w @llt/gateway`:
   - Default `KAFKA_DRIVER=confluent`: **7/7** passed (`138.86 s`).
@@ -104,9 +108,13 @@ npm test                                                    # untouched v0 proto
 1. **Plausibility check (concurrent updates):** Two concurrent updates from the same user can both read and compare against the same previous `loc:last:<sub>` position before either writes the new one, allowing a near-then-far pair sent simultaneously to bypass the speed check.
 2. **Plausibility check (outlier first fix):** If a user's initial accepted GPS fix is an inaccurate outlier, legitimate nearby fixes are rejected as `> 300 m/s` until `loc:last:<sub>` expires (up to `60 s`) or time catches up with the implied distance.
 3. **Plausibility check (fail-open on Redis read error):** If reading `loc:last:<sub>` from Redis throws, the pipeline logs at `WARN` and fails open (accepts the update as if there were no previous fix).
-4. **Right-to-erasure (`DELETE /api/locations/history`):** `users.erased_at` prevents `history-writer` from re-inserting pre-delete events still in Kafka lag (`recorded_at <= erased_at`), and a `null` tombstone clears compacted `user-last-location`; however: (a) if the user stays actively sharing after deleting, subsequent updates (`receivedAt > erased_at`) insert new rows; (b) pre-delete records on `location-updates` remain in Kafka broker log segments until topic retention (`24 h` dev / `72 h` prod) expires; and (c) erasure compares event `receivedAt` (set by the ingesting gateway pod) against the delete timestamp on the gateway pod serving `DELETE`, so cross-pod clock skew could place an event right near the delete boundary on the wrong side.
+4. **Right-to-erasure (`DELETE /api/locations/history`):** `users.erased_at` (stamped with PostgreSQL `now()` and serialized via `FOR SHARE` / `FOR UPDATE` locks) prevents `history-writer` from re-inserting pre-delete events still in Kafka lag (`recorded_at <= erased_at`), and a `null` tombstone clears compacted `user-last-location`; however: (a) if the user stays actively sharing after deleting, subsequent updates (`receivedAt > erased_at`) insert new rows; (b) pre-delete records on `location-updates` remain in Kafka broker log segments until topic retention (`24 h` dev / `72 h` prod) expires; and (c) event `receivedAt` is still stamped on the ingesting gateway pod's clock while `erased_at` uses the Postgres clock, so clock skew between a gateway pod and Postgres could affect events right on the delete boundary.
 5. **Stale sweep race (`presence.stale`):** `presence-projector` publishes `presence.stale` between `findStaleUsers` and `removeIfNotNewer`. If a user sends a fresh location update in that narrow instant, `removeIfNotNewer` sees the newer `receivedAt` and skips the Redis removal, while connected clients briefly receive a `user:offline` event that the new location update immediately corrects.
-6. **Socket counter (`presence:sockets:<sub>`):** If a gateway pod crashes (`SIGKILL` / VM loss) without running socket disconnect handlers, its incremented count can stay positive until the `1 h` Redis TTL expires, suppressing the `5 s` disconnect `presence.offline` shortcut for affected users (the `30 s` `presence-projector` stale sweep still removes them from maps).
+6. **Socket lease heartbeat scaling (`gateway`):** The `20 s` socket lease heartbeat refreshes connected sockets sequentially (one Redis round trip each). At roughly `20k+` concurrent sockets per pod, a single pass could exceed the `60 s` lease TTL and trigger false offlines. Mitigation: pipeline or batch the refreshes.
+7. **Mid-heartbeat disconnect race (`gateway`):** A socket that disconnects while a lease heartbeat pass is in flight can be re-registered after its `unregisterSocket` runs; it then lingers up to `60 s` and can suppress `presence.offline` during the `5 s` grace check (the `30 s` `presence-projector` stale sweep still removes the user).
+8. **Multi-replica stale sweep deduplication (`presence-projector`):** Multiple `presence-projector` replicas each sweep the shared `presence:lastseen` sorted set and can publish duplicate `presence.stale` events for the same user (idempotent downstream, but a `SET NX PX` leader lock is a planned follow-up).
+9. **Partition rebalance cache (`history-writer`):** `userState` (`BoundedLruMap`) is not yet cleared per revoked partition on Kafka rebalance, so a returning partition could reuse a stale `lastKept` until evicted or overwritten.
+10. **History REST pool & rate limit (`gateway`):** `GET /api/locations/history` and `DELETE /api/locations/history` currently share the `max: 5` Postgres pool with background login upserts and do not yet enforce a dedicated per-user HTTP rate limit (planned follow-up).
 
 ---
 
