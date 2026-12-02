@@ -16,6 +16,7 @@ import {
   InMemoryGatewayPresenceStore,
   type GatewayPresenceStore,
 } from '../presence/presence-reader.js';
+import { InMemoryRateLimiter, type RateLimiter } from '../ratelimit/token-bucket.js';
 import type { SessionStore } from '../session/session-store.js';
 
 export interface SocketData {
@@ -45,6 +46,12 @@ export interface SocketServerDeps {
     userId: string,
     reason: Extract<PresenceOfflineReason, 'stopped' | 'disconnected'>,
   ) => Promise<void>;
+  /** Rate limiter for `sharing:stop` events (stops unthrottled offline fan-out spam). */
+  stopLimiter?: RateLimiter;
+  /** Per-IP rate limiter for Socket.IO handshakes (stops connection flood before session lookup). */
+  handshakeLimiter?: RateLimiter;
+  /** Matches Fastify's `trustProxy`: ignore `X-Forwarded-For` unless behind a trusted reverse proxy. */
+  trustProxy?: boolean | number | string | string[];
   /** Grace window (ms) after disconnect before checking `presence:sockets:<sub>` == 0 (plan: 5 s). */
   disconnectGraceMs?: number;
   /** How often connected sockets refresh their lease in `presence:sockets:<sub>` (default 20 s). */
@@ -52,6 +59,88 @@ export interface SocketServerDeps {
   /** How often connected sockets are re-checked for an expired session. */
   sweepIntervalMs: number;
   now?: () => number;
+}
+
+function normalizeIp(ip: string): string {
+  const trimmed = ip.trim();
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
+function isLoopbackIp(ip: string): boolean {
+  const norm = normalizeIp(ip);
+  return norm === '127.0.0.1' || norm === '::1';
+}
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const oct = Number(part);
+    if (oct < 0 || oct > 255) return null;
+    n = (n << 8) | oct;
+  }
+  return n >>> 0;
+}
+
+function ipMatchesTrustedEntry(remoteIp: string, entry: string): boolean {
+  const normRemote = normalizeIp(remoteIp);
+  const normEntry = normalizeIp(entry);
+  if (normEntry.toLowerCase() === 'loopback') return isLoopbackIp(normRemote);
+  if (normRemote === normEntry) return true;
+  if (normEntry.includes('/')) {
+    const [base, prefixStr] = normEntry.split('/');
+    const prefix = Number(prefixStr);
+    const remoteInt = ipv4ToInt(normRemote);
+    const baseInt = base ? ipv4ToInt(base) : null;
+    if (remoteInt !== null && baseInt !== null && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+      const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
+      return (remoteInt & mask) === (baseInt & mask);
+    }
+  }
+  return false;
+}
+
+/**
+ * Derives the client IP for Socket.IO handshake rate limiting using the same trust rules as
+ * Fastify's `trustProxy`: ignores `X-Forwarded-For` when `trustProxy` is false so clients
+ * connecting directly cannot spoof their IP bucket.
+ */
+export function clientIpFromHandshake(
+  socket: Pick<GatewaySocket, 'handshake'>,
+  trustProxy: boolean | number | string | string[] | undefined,
+): string {
+  const remote = socket.handshake.address || 'unknown';
+  if (!trustProxy || trustProxy === 0) return remote;
+
+  const rawXff = socket.handshake.headers['x-forwarded-for'];
+  const headerValue = Array.isArray(rawXff) ? rawXff.join(',') : rawXff;
+  if (!headerValue) return remote;
+  const xff = headerValue
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (xff.length === 0) return remote;
+
+  if (trustProxy === true) return xff[0] ?? remote;
+  if (typeof trustProxy === 'number') {
+    const chain = [...xff, remote];
+    const idx = Math.max(0, chain.length - 1 - trustProxy);
+    return chain[idx] ?? remote;
+  }
+  const allowedProxies = Array.isArray(trustProxy) ? trustProxy : [trustProxy];
+  // Walk right-to-left (matching Fastify / proxy-addr): skip trusted proxy hops from the
+  // immediate peer inward and return the first untrusted address so clients cannot spoof
+  // leftmost X-Forwarded-For entries.
+  const chain = [...xff, remote];
+  for (let i = chain.length - 1; i > 0; i--) {
+    const hop = chain[i]!;
+    if (!allowedProxies.some((entry) => ipMatchesTrustedEntry(hop, entry))) {
+      return hop;
+    }
+  }
+  return chain[0] ?? remote;
 }
 
 export function attachSocketServer(deps: SocketServerDeps): {
@@ -63,6 +152,8 @@ export function attachSocketServer(deps: SocketServerDeps): {
   const { store, logger } = deps;
   const presence = deps.presence ?? new InMemoryGatewayPresenceStore();
   const publishOffline = deps.publishPresenceOffline ?? (async () => {});
+  const stopLimiter = deps.stopLimiter ?? new InMemoryRateLimiter({ refillPerSec: 1, burst: 3 });
+  const handshakeLimiter = deps.handshakeLimiter;
   const disconnectGraceMs = deps.disconnectGraceMs ?? 5_000;
   const socketHeartbeatIntervalMs = deps.socketHeartbeatIntervalMs ?? 20_000;
   const now = deps.now ?? Date.now;
@@ -87,9 +178,17 @@ export function attachSocketServer(deps: SocketServerDeps): {
     socket.disconnect(true);
   };
 
-  // Handshake auth: the cookie must name a live session, or the connection is refused.
+  // Handshake auth: rate-limit per client IP first, then require a live session cookie.
   io.use(async (socket, next) => {
     try {
+      if (handshakeLimiter) {
+        const ip = clientIpFromHandshake(socket, deps.trustProxy);
+        const limit = await handshakeLimiter.take(ip);
+        if (!limit.allowed) {
+          logger.warn({ ip }, 'socket handshake rate-limited');
+          return next(new Error('rate_limited'));
+        }
+      }
       const cookies = parseCookie(socket.handshake.headers.cookie ?? '');
       const sessionId = cookies[deps.sessionCookieName];
       const record = sessionId ? await store.get(sessionId) : null;
@@ -162,12 +261,17 @@ export function attachSocketServer(deps: SocketServerDeps): {
     });
 
     socket.on('sharing:stop', async () => {
+      // Check and clear `isSharing` synchronously before any `await` so back-to-back
+      // `sharing:stop` packets from the same socket can never race past the guard.
+      if (!isSharing) return;
+      isSharing = false;
       try {
         if (!(await store.get(socket.data.sessionId))) {
           expire(socket);
           return;
         }
-        isSharing = false;
+        const limit = await stopLimiter.take(user.sub);
+        if (!limit.allowed) return;
         await publishOffline(user.sub, 'stopped');
       } catch (err) {
         logger.error(

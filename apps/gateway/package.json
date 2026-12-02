@@ -6,7 +6,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "tsx watch src/index.ts",
+    "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
     "start": "node --env-file-if-exists=../../.env dist/index.js",
     "test": "vitest run --exclude \"**/*.integration.test.ts\"",
     "test:integration": "vitest run --config vitest.integration.config.ts",
@@ -15,6 +15,7 @@
   "dependencies": {
     "@fastify/cookie": "^11.0.0",
     "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^11.3.0",
     "@llt/config": "*",
     "@llt/contracts": "*",
     "@llt/kafka": "*",

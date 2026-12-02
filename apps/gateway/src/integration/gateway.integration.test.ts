@@ -27,7 +27,7 @@ afterAll(() => env.stop());
 const recordsBefore = () => env.records.length;
 
 describe('Phase 1 exit checks', () => {
-  describe('socket handshake auth', () => {
+  describe('[F2] socket handshake auth', () => {
     it('rejects a socket with no session cookie', async () => {
       const s = env.socket(pod, {});
       const err = (await once(s, 'connect_error')) as Error;
@@ -66,7 +66,7 @@ describe('Phase 1 exit checks', () => {
     });
   });
 
-  describe('location:update', () => {
+  describe('[F5] location:update', () => {
     it('SPOOFING: a userId in the payload is rejected; a valid update is always attributed to the session user', async () => {
       const cookie = await env.login(pod, 'alice');
       const s = await env.connected(pod, cookie);
@@ -216,7 +216,7 @@ describe('Phase 1 exit checks', () => {
       await env.connected(short, again);
     });
 
-    it('LOGOUT: POST /auth/logout ends the session, closes its sockets, and returns the IdP logout URL', async () => {
+    it('[F1][A7] LOGOUT: POST /auth/logout returns 303 See Other with Location, no token in body, ends session and closes sockets', async () => {
       const cookie = await env.login(pod, 'liam');
       const s = await env.connected(pod, cookie);
       const expired = once(s, 'auth:expired');
@@ -224,10 +224,14 @@ describe('Phase 1 exit checks', () => {
 
       const res = await fetch(`${pod.baseUrl}/auth/logout`, {
         method: 'POST',
+        redirect: 'manual',
         headers: { cookie, origin: ORIGIN },
       });
-      expect(res.status).toBe(200);
-      expect(((await res.json()) as { redirectTo: string }).redirectTo).toContain('http://idp.test/logout');
+      expect(res.status).toBe(303);
+      expect(res.headers.get('location')).toContain('http://idp.test/logout');
+      const body = await res.text();
+      expect(body).not.toContain('id-token-for-liam');
+      expect(body).not.toContain('redirectTo');
       await expired;
       await closed;
 
@@ -338,7 +342,7 @@ describe('Phase 1 exit checks', () => {
     });
   });
 
-  describe('broadcast', () => {
+  describe('[F6] broadcast', () => {
     it('an update from alice reaches bob, but not a socket that is not logged in', async () => {
       const [aliceCookie, bobCookie] = await Promise.all([env.login(pod, 'rita'), env.login(pod, 'sam')]);
       const rita = await env.connected(pod, aliceCookie);
@@ -487,7 +491,7 @@ describe('graceful shutdown', () => {
 });
 
 describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconnect grace)', () => {
-  it('PLAUSIBILITY: normal movement passes, teleport > 300 m/s is rejected over a real socket', async () => {
+  it('[F5] PLAUSIBILITY: normal movement passes, teleport > 300 m/s is rejected over a real socket', async () => {
     const cookie = await env.login(pod, 'uri');
     const s = await env.connected(pod, cookie);
     expect(await sendUpdate(s, { lat: 23.0225, lng: 72.5714 })).toMatchObject({ ok: true });
@@ -503,7 +507,42 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
     expect(recordsBefore()).toBe(before);
   });
 
-  it('SNAPSHOT: a newly connected socket receives live presence from Redis (excluding stale entries)', async () => {
+  it('[A3] ERASURE reaches live presence: DELETE clears presence keys in Redis and writes the offline tombstone at the erase time', async () => {
+    const now = Date.now();
+    const eraseMs = now + 7;
+    const erasePod = await env.addPod(
+      'gateway-erase-presence',
+      {},
+      {
+        db: {
+          upsertUser: async () => {},
+          getUserHistory: async () => [],
+          deleteUserHistory: async () => ({ deletedRows: 3, erasedAt: new Date(eraseMs) }),
+          close: async () => {},
+        },
+      },
+    );
+    await env.redis.geoadd('presence:geo', 72.58, 23.03, 'erasee-sub');
+    await env.redis.zadd('presence:lastseen', String(now - 1_000), 'erasee-sub');
+    await env.redis.hset('presence:user:erasee-sub', { userId: 'erasee-sub', receivedAt: String(now) });
+
+    const cookie = await env.login(erasePod, 'erasee');
+    const res = await fetch(`${erasePod.baseUrl}/api/locations/history`, {
+      method: 'DELETE',
+      headers: { cookie, origin: ORIGIN },
+    });
+    expect(res.status).toBe(200);
+
+    expect(await env.redis.exists('presence:user:erasee-sub')).toBe(0);
+    expect(await env.redis.zscore('presence:geo', 'erasee-sub')).toBeNull();
+    expect(await env.redis.zscore('presence:lastseen', 'erasee-sub')).toBeNull();
+    expect(Number(await env.redis.get('presence:offline:erasee-sub'))).toBe(eraseMs);
+    const ttl = await env.redis.ttl('presence:offline:erasee-sub');
+    expect(ttl).toBeGreaterThan(60);
+    expect(ttl).toBeLessThanOrEqual(120);
+  });
+
+  it('[F7] SNAPSHOT: a newly connected socket receives live presence from Redis (excluding stale entries)', async () => {
     const now = Date.now();
     const freshId = crypto.randomUUID();
     await env.redis.zadd('presence:lastseen', String(now - 2_000), 'victor-sub');
@@ -532,7 +571,7 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
     expect(snapshot.some((e) => e.userId === 'ancient-sub')).toBe(false);
   });
 
-  it('SHARING STOP: emitting sharing:stop publishes presence.offline and broadcasts user:offline', async () => {
+  it('[F7] SHARING STOP: emitting sharing:stop publishes presence.offline and broadcasts user:offline', async () => {
     const [c1, c2] = await Promise.all([env.login(pod, 'xena'), env.login(pod, 'yuri')]);
     const xena = await env.connected(pod, c1);
     const yuri = await env.connected(pod, c2);
@@ -546,7 +585,7 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
     expect(await offlinePromise).toEqual({ userId: 'xena-sub', reason: 'stopped' });
   });
 
-  it('DISCONNECT GRACE (plan test 7): reload within grace emits NO offline; closing the last socket emits offline after grace', async () => {
+  it('[F7] DISCONNECT GRACE (plan test 7): reload within grace emits NO offline; closing the last socket emits offline after grace', async () => {
     const gracePod = await env.addPod('gateway-grace', {}, { disconnectGraceMs: 250 });
     try {
       const [zoeCookie, watcherCookie] = await Promise.all([
@@ -572,7 +611,17 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
       expect(offlineEvents).toHaveLength(0);
 
       // 2. Now Zoe closes her only remaining tab and does NOT return -> offline after grace!
-      const offlineReceived = once(watcher, 'user:offline', 3_000);
+      const offlineReceived = new Promise<{ userId: string; reason: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timed out waiting for zoe-sub offline')), 3_000);
+        const handler = (evt: { userId: string; reason: string }) => {
+          if (evt.userId === 'zoe-sub') {
+            clearTimeout(timer);
+            watcher.off('user:offline', handler);
+            resolve(evt);
+          }
+        };
+        watcher.on('user:offline', handler);
+      });
       tab2.close();
       expect(await offlineReceived).toEqual({ userId: 'zoe-sub', reason: 'disconnected' });
     } finally {
@@ -590,7 +639,7 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
             throw new Error('ECONNREFUSED 127.0.0.1:5432');
           },
           getUserHistory: async () => [],
-          deleteUserHistory: async () => 0,
+          deleteUserHistory: async () => ({ deletedRows: 0, erasedAt: new Date() }),
           close: async () => {},
         },
       },
@@ -609,7 +658,7 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
         db: {
           upsertUser: () => new Promise<void>(() => {}),
           getUserHistory: async () => [],
-          deleteUserHistory: async () => 0,
+          deleteUserHistory: async () => ({ deletedRows: 0, erasedAt: new Date() }),
           close: async () => {},
         },
       },
@@ -692,6 +741,7 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
       },
       unregisterSocket: unregisterSpy,
       getSocketCount: (userId, nowMs) => inner.getSocketCount(userId, nowMs),
+      clearPresence: (userId, offlineAtMs) => inner.clearPresence(userId, offlineAtMs),
     };
 
     const flakyPod = await env.addPod(
@@ -731,5 +781,201 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
 
     s1.close();
     await sleep(50);
+  });
+
+  it('[F4][C3] session:ready includes sendIntervalMs: 3000 and minIntervalMs: 1000', async () => {
+    const cookie = await env.login(pod, 'timings');
+    const s = env.socket(pod, { cookie });
+    const ready = (await once(s, 'session:ready')) as {
+      user: { sub: string };
+      settings: { sendIntervalMs: number; minIntervalMs: number; heartbeatMs: number };
+    };
+    expect(ready.settings.sendIntervalMs).toBe(3_000);
+    expect(ready.settings.minIntervalMs).toBe(1_000);
+    expect(ready.settings.heartbeatMs).toBe(15_000);
+    s.close();
+  });
+
+  it('[A6] SHARING STOP GUARD: a non-sharing socket sending sharing:stop 100x publishes 0 events; a sharing socket sending it 2x publishes 1', async () => {
+    const presenceRecords: string[] = [];
+    await env.bus.subscribe(
+      { groupId: `a6-check-${crypto.randomUUID()}`, topics: ['presence-events'] },
+      async (m) => {
+        if (m.key === 'silent-sub' || m.key === 'sharer-sub') {
+          presenceRecords.push(m.key);
+        }
+      },
+    );
+
+    const [silentCookie, sharerCookie] = await Promise.all([
+      env.login(pod, 'silent'),
+      env.login(pod, 'sharer'),
+    ]);
+    const silentSocket = await env.connected(pod, silentCookie);
+    for (let i = 0; i < 100; i += 1) {
+      silentSocket.emit('sharing:stop', {});
+    }
+    await sleep(150);
+    expect(presenceRecords.filter((k) => k === 'silent-sub')).toHaveLength(0);
+
+    const sharerSocket = await env.connected(pod, sharerCookie);
+    expect(await sendUpdate(sharerSocket)).toMatchObject({ ok: true });
+    sharerSocket.emit('sharing:stop', {});
+    sharerSocket.emit('sharing:stop', {});
+    await sleep(150);
+    expect(presenceRecords.filter((k) => k === 'sharer-sub')).toHaveLength(1);
+
+    silentSocket.close();
+    sharerSocket.close();
+  });
+
+  it('[A8] HTTP & SOCKET RATE LIMITING: flooding /auth/login returns 429 with no extra Redis pending keys; socket handshake flood returns rate_limited', async () => {
+    // Clear any existing rate-limit and pending keys so counts are exact
+    const existingRl = await env.redis.keys('*rl:http:auth:*');
+    if (existingRl.length > 0) await env.redis.del(...existingRl);
+    const existingWs = await env.redis.keys('rl:ws:*');
+    if (existingWs.length > 0) await env.redis.del(...existingWs);
+
+    const rlPod = await env.addPod('gateway-rl', {
+      RATE_LIMIT_AUTH_MAX: '3',
+      RATE_LIMIT_AUTH_WINDOW_MS: '60000',
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: '2',
+      RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS: '60000',
+    });
+    try {
+      const pendingBefore = (await env.redis.keys('oidc:pending:*')).length;
+      for (let i = 0; i < 3; i += 1) {
+        const res = await fetch(`${rlPod.baseUrl}/auth/login`, { redirect: 'manual' });
+        expect(res.status).toBe(302);
+      }
+      const pendingAfter3 = (await env.redis.keys('oidc:pending:*')).length;
+      expect(pendingAfter3 - pendingBefore).toBe(3);
+
+      // 4th request exceeds limit -> 429 and NO extra pending-login key written to Redis!
+      const blocked = await fetch(`${rlPod.baseUrl}/auth/login`, { redirect: 'manual' });
+      expect(blocked.status).toBe(429);
+      const pendingAfter4 = (await env.redis.keys('oidc:pending:*')).length;
+      expect(pendingAfter4).toBe(pendingAfter3);
+
+      // Socket.IO handshake per-IP limit: 2 attempts allowed (rejected as unauthorized, consuming
+      // the 2 tokens), 3rd attempt rejected with `rate_limited` before session lookup.
+      const c1 = env.socket(rlPod, {});
+      expect(((await once(c1, 'connect_error')) as Error).message).toBe('unauthorized');
+      const c2 = env.socket(rlPod, {});
+      expect(((await once(c2, 'connect_error')) as Error).message).toBe('unauthorized');
+      const c3 = env.socket(rlPod, {});
+      expect(((await once(c3, 'connect_error')) as Error).message).toBe('rate_limited');
+    } finally {
+      await rlPod.gateway.stop();
+    }
+  });
+
+  it('[TRUST_PROXY] HTTP rate limit: TRUST_PROXY=true separates buckets by X-Forwarded-For; TRUST_PROXY=false ignores spoofed X-Forwarded-For', async () => {
+    const existingRl = await env.redis.keys('*rl:http:auth:*');
+    if (existingRl.length > 0) await env.redis.del(...existingRl);
+
+    // 1. TRUST_PROXY=true (behind Caddy): two clients with different X-Forwarded-For get separate buckets.
+    const trustedPod = await env.addPod('gateway-tp-on', {
+      TRUST_PROXY: 'true',
+      RATE_LIMIT_AUTH_MAX: '2',
+      RATE_LIMIT_AUTH_WINDOW_MS: '60000',
+    });
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const res = await fetch(`${trustedPod.baseUrl}/auth/login`, {
+          redirect: 'manual',
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        });
+        expect(res.status).toBe(302);
+      }
+      // 3rd request from 203.0.113.10 is blocked (429)
+      const blockedA = await fetch(`${trustedPod.baseUrl}/auth/login`, {
+        redirect: 'manual',
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+      });
+      expect(blockedA.status).toBe(429);
+
+      // Different client 203.0.113.20 has its own fresh bucket -> succeeds (302)!
+      const allowedB = await fetch(`${trustedPod.baseUrl}/auth/login`, {
+        redirect: 'manual',
+        headers: { 'x-forwarded-for': '203.0.113.20' },
+      });
+      expect(allowedB.status).toBe(302);
+    } finally {
+      await trustedPod.gateway.stop();
+    }
+
+    // 2. TRUST_PROXY=false (direct connections): spoofing X-Forwarded-For does NOT escape the bucket.
+    const existingRl2 = await env.redis.keys('*rl:http:auth:*');
+    if (existingRl2.length > 0) await env.redis.del(...existingRl2);
+    const directPod = await env.addPod('gateway-tp-off', {
+      TRUST_PROXY: 'false',
+      RATE_LIMIT_AUTH_MAX: '2',
+      RATE_LIMIT_AUTH_WINDOW_MS: '60000',
+    });
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const res = await fetch(`${directPod.baseUrl}/auth/login`, {
+          redirect: 'manual',
+          headers: { 'x-forwarded-for': `198.51.100.${i + 1}` },
+        });
+        expect(res.status).toBe(302);
+      }
+      // 3rd request with a brand-new spoofed X-Forwarded-For STILL hits the 127.0.0.1 bucket -> 429!
+      const spoofed = await fetch(`${directPod.baseUrl}/auth/login`, {
+        redirect: 'manual',
+        headers: { 'x-forwarded-for': '198.51.100.99' },
+      });
+      expect(spoofed.status).toBe(429);
+    } finally {
+      await directPod.gateway.stop();
+    }
+  });
+
+  it('[TRUST_PROXY] Socket handshake rate limit: TRUST_PROXY=true separates buckets by X-Forwarded-For; TRUST_PROXY=false ignores spoofed X-Forwarded-For', async () => {
+    const existingWs = await env.redis.keys('rl:ws:*');
+    if (existingWs.length > 0) await env.redis.del(...existingWs);
+
+    // 1. TRUST_PROXY=true: different X-Forwarded-For clients get separate handshake buckets.
+    const trustedPod = await env.addPod('gateway-ws-tp-on', {
+      TRUST_PROXY: 'true',
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: '2',
+      RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS: '60000',
+    });
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const s = env.socket(trustedPod, { headers: { 'x-forwarded-for': '203.0.113.30' } });
+        expect(((await once(s, 'connect_error')) as Error).message).toBe('unauthorized');
+      }
+      const blockedA = env.socket(trustedPod, { headers: { 'x-forwarded-for': '203.0.113.30' } });
+      expect(((await once(blockedA, 'connect_error')) as Error).message).toBe('rate_limited');
+
+      // Different client 203.0.113.40 gets its own bucket -> reaches auth check (`unauthorized`), not `rate_limited`!
+      const allowedB = env.socket(trustedPod, { headers: { 'x-forwarded-for': '203.0.113.40' } });
+      expect(((await once(allowedB, 'connect_error')) as Error).message).toBe('unauthorized');
+    } finally {
+      await trustedPod.gateway.stop();
+    }
+
+    // 2. TRUST_PROXY=false: spoofing X-Forwarded-For does NOT escape the 127.0.0.1 bucket.
+    const existingWs2 = await env.redis.keys('rl:ws:*');
+    if (existingWs2.length > 0) await env.redis.del(...existingWs2);
+    const directPod = await env.addPod('gateway-ws-tp-off', {
+      TRUST_PROXY: 'false',
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: '2',
+      RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS: '60000',
+    });
+    try {
+      for (let i = 0; i < 2; i += 1) {
+        const s = env.socket(directPod, {
+          headers: { 'x-forwarded-for': `198.51.100.${i + 10}` },
+        });
+        expect(((await once(s, 'connect_error')) as Error).message).toBe('unauthorized');
+      }
+      const spoofed = env.socket(directPod, { headers: { 'x-forwarded-for': '198.51.100.77' } });
+      expect(((await once(spoofed, 'connect_error')) as Error).message).toBe('rate_limited');
+    } finally {
+      await directPod.gateway.stop();
+    }
   });
 });

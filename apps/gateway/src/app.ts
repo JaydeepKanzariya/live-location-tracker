@@ -3,6 +3,7 @@ import { KAFKA_HEADERS, PresenceOfflineEventSchema } from '@llt/contracts';
 import type { EventBus } from '@llt/kafka';
 import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
+import fastifyRateLimit from '@fastify/rate-limit';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
@@ -35,6 +36,8 @@ export interface GatewayDeps {
   store?: SessionStore;
   dedupe?: DedupeStore;
   limiter?: RateLimiter;
+  stopLimiter?: RateLimiter;
+  handshakeLimiter?: RateLimiter;
   plausibility?: PlausibilityStore;
   presence?: GatewayPresenceStore;
   /** Defaults: 5 s expiry sweep, 150 ms broadcast batching, 5 s disconnect grace. Tests shorten them. */
@@ -78,19 +81,52 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       idleTtlMs: config.SESSION_IDLE_TTL_MS,
       maxAgeMs: config.SESSION_MAX_AGE_MS,
       secret: config.SESSION_SECRET,
+      logger,
     });
   const dedupe = deps.dedupe ?? new RedisDedupeStore(redis, config.LOCATION_DEDUPE_TTL_SEC);
   // Plan: 1 update/s sustained, bursts of 3.
   const limiter = deps.limiter ?? new RedisRateLimiter(redis, { refillPerSec: 1, burst: 3 });
+  const stopLimiter =
+    deps.stopLimiter ?? new RedisRateLimiter(redis, { refillPerSec: 1, burst: 3 }, 'rl:stop:');
+  const handshakeLimiter =
+    deps.handshakeLimiter ??
+    new RedisRateLimiter(
+      redis,
+      {
+        refillPerSec:
+          config.RATE_LIMIT_SOCKET_HANDSHAKE_MAX /
+          (config.RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS / 1_000),
+        burst: config.RATE_LIMIT_SOCKET_HANDSHAKE_MAX,
+      },
+      'rl:ws:',
+    );
   const plausibility =
     deps.plausibility ?? new RedisPlausibilityStore(redis, config.LOCATION_LAST_TTL_SEC);
   const presence = deps.presence ?? new RedisGatewayPresenceStore(redis);
 
+  if (config.NODE_ENV === 'production' && config.TRUST_PROXY === false) {
+    logger.warn(
+      'TRUST_PROXY is false in production: behind a reverse proxy (Caddy/nginx), all users will share one rate-limit IP bucket; set TRUST_PROXY=1 or a trusted proxy CIDR list',
+    );
+  }
+
   // NOTE: request logging stays off on purpose: /auth/callback URLs carry a one-time OIDC code.
   // Fastify 5.12 deprecates this option (replacement: logController); revisit before Fastify 6.
-  const app = Fastify({ loggerInstance: logger as FastifyBaseLogger, disableRequestLogging: true });
+  const fastifyTrustProxy =
+    typeof config.TRUST_PROXY === 'number'
+      ? (_address: string, hop: number) => hop < (config.TRUST_PROXY as number)
+      : config.TRUST_PROXY;
+  const app = Fastify({
+    loggerInstance: logger as FastifyBaseLogger,
+    disableRequestLogging: true,
+    trustProxy: fastifyTrustProxy,
+  });
   await app.register(fastifyHelmet);
   await app.register(fastifyCookie);
+  await app.register(fastifyRateLimit, {
+    global: false, // applied per-route on /auth/* and /api/locations/history; /healthz and /readyz stay open
+    redis,
+  });
   app.addHook('onRequest', async (_req, reply) => {
     reply.header('Permissions-Policy', 'geolocation=(self)');
   });
@@ -139,6 +175,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     allowedOrigins,
     sessionCookieName: cookieNames.session,
     settings: {
+      sendIntervalMs: config.LOCATION_SEND_INTERVAL_MS,
       minIntervalMs: config.LOCATION_MIN_INTERVAL_MS,
       heartbeatMs: config.LOCATION_HEARTBEAT_MS,
       staleFadeMs: config.LOCATION_STALE_FADE_MS,
@@ -147,6 +184,9 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     },
     handleLocationUpdate,
     publishPresenceOffline,
+    stopLimiter,
+    handshakeLimiter,
+    trustProxy: config.TRUST_PROXY,
     disconnectGraceMs: deps.disconnectGraceMs ?? config.LOCATION_DISCONNECT_GRACE_MS,
     ...(deps.socketHeartbeatIntervalMs !== undefined
       ? { socketHeartbeatIntervalMs: deps.socketHeartbeatIntervalMs }
@@ -166,6 +206,10 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     secureCookies: secure,
     sessionMaxAgeMs: config.SESSION_MAX_AGE_MS,
     encryptionKey: config.SESSION_ENCRYPTION_KEY,
+    rateLimit: {
+      max: config.RATE_LIMIT_AUTH_MAX,
+      timeWindow: config.RATE_LIMIT_AUTH_WINDOW_MS,
+    },
     onSessionEnded: sockets.endSession,
   });
 
@@ -174,9 +218,14 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     db,
     bus,
     plausibility,
+    presence,
     lastLocationTopic: config.KAFKA_LAST_LOCATION_TOPIC,
     sessionCookieName: cookieNames.session,
     allowedOrigins,
+    rateLimit: {
+      max: config.RATE_LIMIT_HISTORY_MAX,
+      timeWindow: config.RATE_LIMIT_HISTORY_WINDOW_MS,
+    },
     logger,
   });
 
@@ -201,6 +250,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     topic: config.KAFKA_TOPIC,
     presenceTopic: config.KAFKA_PRESENCE_TOPIC,
     groupId: `${config.KAFKA_BROADCASTER_GROUP}-${config.INSTANCE_ID}`,
+    dlqTopic: config.KAFKA_DLQ_TOPIC,
     flushIntervalMs: deps.flushIntervalMs ?? 150,
     staleAfterMs: config.LOCATION_STALE_AFTER_MS,
     logger,
