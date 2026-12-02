@@ -12,6 +12,11 @@ export interface CookieNames {
   loginState: string;
 }
 
+export interface RouteRateLimit {
+  max: number;
+  timeWindow: number;
+}
+
 export interface AuthRoutesDeps {
   store: SessionStore;
   oidc: OidcProvider;
@@ -26,6 +31,8 @@ export interface AuthRoutesDeps {
   secureCookies: boolean;
   sessionMaxAgeMs: number;
   encryptionKey: string;
+  /** Optional Redis-backed HTTP rate limit applied via `@fastify/rate-limit`. */
+  rateLimit?: RouteRateLimit;
   /** Called after logout so the socket layer can tell that session's sockets and close them. */
   onSessionEnded: (roomId: string) => void;
 }
@@ -52,8 +59,38 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     path: '/', // and no Domain attribute: required for the __Host- prefix
   };
 
+  const ipRateLimitConfig = deps.rateLimit
+    ? {
+        config: {
+          rateLimit: {
+            max: deps.rateLimit.max,
+            timeWindow: deps.rateLimit.timeWindow,
+            keyGenerator: (req: FastifyRequest) => `rl:http:auth:ip:${req.ip}`,
+          },
+        },
+      }
+    : {};
+
+  const userRateLimitConfig = deps.rateLimit
+    ? {
+        config: {
+          rateLimit: {
+            max: deps.rateLimit.max,
+            timeWindow: deps.rateLimit.timeWindow,
+            keyGenerator: (req: FastifyRequest) => {
+              const sid = req.cookies[cookieNames.session];
+              return sid ? `rl:http:auth:sid:${store.roomId(sid)}` : `rl:http:auth:ip:${req.ip}`;
+            },
+          },
+        },
+      }
+    : {};
+
   // Step 1: send the browser to the identity provider.
-  app.get('/auth/login', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get(
+    '/auth/login',
+    ipRateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
     const { returnTo } = request.query as { returnTo?: string };
     try {
       const login = await oidc.startLogin();
@@ -73,7 +110,10 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
   });
 
   // Step 2: the IdP redirects back with ?code=...&state=...
-  app.get('/auth/callback', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get(
+    '/auth/callback',
+    ipRateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
     const fail = (reason: string) => {
       reply.clearCookie(cookieNames.loginState, baseCookie);
       return reply.redirect(`/?error=${reason}`);
@@ -150,37 +190,47 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
   });
 
   // Who am I? 401 when there is no valid session. The web app uses this to decide what to show.
-  app.get('/auth/me', async (request: FastifyRequest, reply: FastifyReply) => {
-    const session = await sessionFromRequest(request, store, cookieNames.session);
-    if (!session) return reply.code(401).send({ error: 'unauthenticated' });
-    reply.header('Cache-Control', 'no-store');
-    return { user: session.record.user };
-  });
+  app.get(
+    '/auth/me',
+    userRateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const session = await sessionFromRequest(request, store, cookieNames.session);
+      if (!session) return reply.code(401).send({ error: 'unauthenticated' });
+      reply.header('Cache-Control', 'no-store');
+      return { user: session.record.user };
+    },
+  );
 
   // POST + Origin check: a cross-site page cannot log users out (CSRF).
-  app.post('/auth/logout', async (request: FastifyRequest, reply: FastifyReply) => {
-    if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
-      return reply.code(403).send({ error: 'forbidden_origin' });
-    }
-    const id = request.cookies[cookieNames.session];
-    let idToken: string | null = null;
-    if (id) {
-      const record = await store.peek(id);
-      idToken = record?.idToken ?? null;
-      await store.destroy(id);
-      deps.onSessionEnded(store.roomId(id));
-      if (record) logger.info({ user: hashUserId(record.user.sub) }, 'user logged out');
-    }
-    reply.clearCookie(cookieNames.session, baseCookie);
+  // Responds with 303 See Other + Location so the browser navigates directly and frontend JS
+  // never sees `id_token_hint` in a JSON body (Non-Negotiable Rule #7).
+  app.post(
+    '/auth/logout',
+    userRateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
+        return reply.code(403).send({ error: 'forbidden_origin' });
+      }
+      const id = request.cookies[cookieNames.session];
+      let idToken: string | null = null;
+      if (id) {
+        const record = await store.peek(id);
+        idToken = record?.idToken ?? null;
+        await store.destroy(id);
+        deps.onSessionEnded(store.roomId(id));
+        if (record) logger.info({ user: hashUserId(record.user.sub) }, 'user logged out');
+      }
+      reply.clearCookie(cookieNames.session, baseCookie);
 
-    let redirectTo = '/';
-    try {
-      redirectTo = (await oidc.logoutUrl(idToken)) ?? '/';
-    } catch (err) {
-      logger.warn({ err: errMessage(err) }, 'could not build provider logout url');
-    }
-    return { redirectTo };
-  });
+      let redirectTo = '/';
+      try {
+        redirectTo = (await oidc.logoutUrl(idToken)) ?? '/';
+      } catch (err) {
+        logger.warn({ err: errMessage(err) }, 'could not build provider logout url');
+      }
+      return reply.code(303).redirect(redirectTo);
+    },
+  );
 }
 
 function errMessage(err: unknown): string {

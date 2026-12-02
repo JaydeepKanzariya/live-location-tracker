@@ -2,8 +2,27 @@ import { PresenceEntrySchema, type PresenceEntry } from '@llt/contracts';
 import type { Redis } from 'ioredis';
 
 const PRESENCE_LAST_SEEN_KEY = 'presence:lastseen';
+const PRESENCE_GEO_KEY = 'presence:geo';
 const PRESENCE_USER_PREFIX = 'presence:user:';
+const PRESENCE_OFFLINE_PREFIX = 'presence:offline:';
 const PRESENCE_SOCKETS_PREFIX = 'presence:sockets:';
+
+/** Offline tombstone TTL, matching `presence-projector` (above any plausible Kafka lag). */
+export const OFFLINE_TOMBSTONE_TTL_SEC = 120;
+
+// Removes the user from live presence AND writes the `presence:offline:<sub>` tombstone, so the
+// projector's UPSERT guard rejects lagging pre-erase `location-updates` (right-to-erasure).
+const CLEAR_PRESENCE_SCRIPT = `
+redis.call('ZREM', KEYS[3], ARGV[1])
+redis.call('ZREM', KEYS[1], ARGV[1])
+redis.call('DEL', KEYS[2])
+local offlineTs = tonumber(ARGV[2])
+local existing = tonumber(redis.call('GET', KEYS[4]))
+if existing == nil or offlineTs >= existing then
+  redis.call('SET', KEYS[4], tostring(offlineTs), 'EX', tonumber(ARGV[3]))
+end
+return 1
+`;
 
 /** Default per-socket lease TTL (60 s), refreshed by the gateway heartbeat while connected. */
 export const DEFAULT_SOCKETS_TTL_MS = 60_000;
@@ -56,6 +75,11 @@ export interface GatewayPresenceStore {
   unregisterSocket(userId: string, socketId: string, nowMs?: number): Promise<number>;
   /** Prunes expired socket members and returns the active socket count across all pods. */
   getSocketCount(userId: string, nowMs?: number): Promise<number>;
+  /**
+   * Right-to-erasure: clears `presence:user:<sub>`, the `presence:geo` member and the
+   * `presence:lastseen` member, and writes the `presence:offline:<sub>` tombstone at `offlineAtMs`.
+   */
+  clearPresence(userId: string, offlineAtMs: number): Promise<void>;
 }
 
 function parseNullableNumber(raw: string | undefined): number | null {
@@ -143,6 +167,20 @@ export class RedisGatewayPresenceStore implements GatewayPresenceStore {
     return remaining;
   }
 
+  async clearPresence(userId: string, offlineAtMs: number): Promise<void> {
+    await this.redis.eval(
+      CLEAR_PRESENCE_SCRIPT,
+      4,
+      PRESENCE_GEO_KEY,
+      `${PRESENCE_USER_PREFIX}${userId}`,
+      PRESENCE_LAST_SEEN_KEY,
+      `${PRESENCE_OFFLINE_PREFIX}${userId}`,
+      userId,
+      String(offlineAtMs),
+      String(OFFLINE_TOMBSTONE_TTL_SEC),
+    );
+  }
+
   async getSocketCount(userId: string, nowMs = Date.now()): Promise<number> {
     const key = `${PRESENCE_SOCKETS_PREFIX}${userId}`;
     const count = (await this.redis.eval(COUNT_SOCKETS_SCRIPT, 1, key, String(nowMs))) as number;
@@ -152,9 +190,16 @@ export class RedisGatewayPresenceStore implements GatewayPresenceStore {
 
 export class InMemoryGatewayPresenceStore implements GatewayPresenceStore {
   readonly snapshotEntries = new Map<string, PresenceEntry>();
+  readonly offlineTombstones = new Map<string, number>();
   private readonly socketsByUser = new Map<string, Map<string, number>>();
 
   constructor(private readonly socketsTtlMs = DEFAULT_SOCKETS_TTL_MS) {}
+
+  async clearPresence(userId: string, offlineAtMs: number): Promise<void> {
+    this.snapshotEntries.delete(userId);
+    const prev = this.offlineTombstones.get(userId);
+    if (prev === undefined || offlineAtMs >= prev) this.offlineTombstones.set(userId, offlineAtMs);
+  }
 
   private prune(userId: string, nowMs: number): Map<string, number> | undefined {
     const members = this.socketsByUser.get(userId);

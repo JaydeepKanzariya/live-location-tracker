@@ -34,7 +34,7 @@
 # Live Location Tracker: Engineering Plan
 
 > Status: **Approved, v1 in progress (Phase 0 done 2026-11-26, CI green)** · Plan date: 2026-11-25 · Submission deadline: 2026-12-31
-> The current JavaScript prototype in this repo stays as-is. It becomes the reference implementation (`v0-prototype`) while v1 is built next to it (see [12-roadmap.md](#doc-12)).
+> The current JavaScript prototype in this repo stays as-is. It becomes the reference implementation (`v0-prototype`) while v1 is built next to it (see [12-roadmap.md](12-roadmap.md)).
 
 ## 1. What we are building
 
@@ -57,35 +57,35 @@ A real-time location platform, the same shape as rider/customer tracking in Uber
 
 | Concern | Choice | Doc |
 |---|---|---|
-| Language | **TypeScript** end to end (Node.js 22 LTS) | [02](#doc-02) |
-| Repo | **npm workspaces + Turborepo** monorepo (changed from pnpm, see ADR-02) | [10](#doc-10) |
-| Frontend | **React 19 + Vite**, **Leaflet** (react-leaflet), TanStack Query, Zustand, Tailwind + shadcn/ui | [08](#doc-08) |
-| Realtime gateway | **Fastify + Socket.IO** | [05](#doc-05) |
-| Event streaming | **Apache Kafka 4 (KRaft)** · client **@confluentinc/kafka-javascript** | [04](#doc-04) |
-| Event contracts | **Zod** schemas in a shared package, versioned envelope (Protobuf + Schema Registry later) | [04](#doc-04) |
-| Auth | **OIDC Auth Code + PKCE, BFF pattern** (HttpOnly session cookie) · **Keycloak** locally, Auth0/Google in prod | [06](#doc-06) |
-| Hot state | **Redis 7 / Valkey**: sessions, presence (GEO), rate limits, dedupe | [07](#doc-07) |
-| Durable store | **PostgreSQL 17 + PostGIS + TimescaleDB** (hypertables, compression, retention) · **Drizzle ORM** | [07](#doc-07) |
-| Observability | **OpenTelemetry** (traces through Kafka headers) · **Prometheus + Grafana + Loki** · **pino** logs | [09](#doc-09) |
-| Testing | **Vitest**, **Testcontainers** (Kafka/Postgres/Redis/Keycloak), **Playwright** (geolocation mocking), **Artillery** load tests | [11](#doc-11) |
-| Local/infra | **Docker Compose** · deploy on a VM with **Caddy** TLS · production target **Kubernetes + Strimzi** | [10](#doc-10) |
+| Language | **TypeScript** end to end (Node.js 22 LTS) | [02](02-tech-stack.md) |
+| Repo | **npm workspaces + Turborepo** monorepo (changed from pnpm, see ADR-02) | [10](10-infrastructure-devops.md) |
+| Frontend | **React 19 + Vite**, **Leaflet** (react-leaflet), TanStack Query, Zustand, Tailwind + shadcn/ui | [08](08-frontend.md) |
+| Realtime gateway | **Fastify + Socket.IO** | [05](05-realtime-gateway.md) |
+| Event streaming | **Apache Kafka 4 (KRaft)** · client **@confluentinc/kafka-javascript** | [04](04-kafka-event-streaming.md) |
+| Event contracts | **Zod** schemas in a shared package, versioned envelope (Protobuf + Schema Registry later) | [04](04-kafka-event-streaming.md) |
+| Auth | **OIDC Auth Code + PKCE, BFF pattern** (HttpOnly session cookie) · **Keycloak** locally, Auth0/Google in prod | [06](06-auth-security.md) |
+| Hot state | **Redis 7 / Valkey**: sessions, presence (GEO), rate limits, dedupe | [07](07-data-storage.md) |
+| Durable store | **PostgreSQL 17 + PostGIS + TimescaleDB** (hypertables, compression, retention) · **Drizzle ORM** | [07](07-data-storage.md) |
+| Observability | **OpenTelemetry** (traces through Kafka headers) · **Prometheus + Grafana + Loki** · **pino** logs | [09](09-observability-reliability.md) |
+| Testing | **Vitest**, **Testcontainers** (Kafka/Postgres/Redis/Keycloak), **Playwright** (geolocation mocking), **Artillery** load tests | [11](11-testing-strategy.md) |
+| Local/infra | **Docker Compose** · deploy on a VM with **Caddy** TLS · production target **Kubernetes + Strimzi** | [10](10-infrastructure-devops.md) |
 
 ## 4. Document map
 
 | # | Document | Answers |
 |---|---|---|
-| 01 | [Requirements & capacity](#doc-01) | What must it do, how big, how fast? |
-| 02 | [Tech stack & decisions](#doc-02) | Why each tool, what we rejected |
-| 03 | [System architecture](#doc-03) | Components, data flows, diagrams |
-| 04 | [Kafka & event streaming](#doc-04) | Topics, keys, partitions, groups, schemas, delivery semantics |
-| 05 | [Realtime gateway](#doc-05) | Socket protocol, scaling, fan-out, backpressure |
-| 06 | [Auth & security](#doc-06) | OIDC flow, socket auth, threat model |
-| 07 | [Data storage](#doc-07) | Redis + Postgres/Timescale schema, write strategy, retention |
-| 08 | [Frontend](#doc-08) | App structure, map rendering, UX states |
-| 09 | [Observability & reliability](#doc-09) | SLOs, metrics, tracing, failure modes |
-| 10 | [Infrastructure & DevOps](#doc-10) | Repo layout, CI/CD, environments, deployment |
-| 11 | [Testing strategy](#doc-11) | Test pyramid, what each level proves |
-| 12 | [Roadmap](#doc-12) | Week-by-week plan to Dec 31, scope tiers, demo script |
+| 01 | [Requirements & capacity](01-requirements.md) | What must it do, how big, how fast? |
+| 02 | [Tech stack & decisions](02-tech-stack.md) | Why each tool, what we rejected |
+| 03 | [System architecture](03-system-architecture.md) | Components, data flows, diagrams |
+| 04 | [Kafka & event streaming](04-kafka-event-streaming.md) | Topics, keys, partitions, groups, schemas, delivery semantics |
+| 05 | [Realtime gateway](05-realtime-gateway.md) | Socket protocol, scaling, fan-out, backpressure |
+| 06 | [Auth & security](06-auth-security.md) | OIDC flow, socket auth, threat model |
+| 07 | [Data storage](07-data-storage.md) | Redis + Postgres/Timescale schema, write strategy, retention |
+| 08 | [Frontend](08-frontend.md) | App structure, map rendering, UX states |
+| 09 | [Observability & reliability](09-observability-reliability.md) | SLOs, metrics, tracing, failure modes |
+| 10 | [Infrastructure & DevOps](10-infrastructure-devops.md) | Repo layout, CI/CD, environments, deployment |
+| 11 | [Testing strategy](11-testing-strategy.md) | Test pyramid, what each level proves |
+| 12 | [Roadmap](12-roadmap.md) | Week-by-week plan to Dec 31, scope tiers, demo script |
 
 ## 5. Scope tiers
 
@@ -99,7 +99,6 @@ A real-time location platform, the same shape as rider/customer tracking in Uber
 | **WON'T (now)** | Explicitly out of scope | Native mobile apps, ETA/routing, payments, multi-region active-active |
 
 The evaluation rubric names **Leaflet**, **Socket.IO** and **Kafka** explicitly, so those three are fixed choices, not open for debate.
-
 
 ---
 
@@ -159,7 +158,7 @@ Fan-out (the real bottleneck):
      → ~35 gateway pods at ~50k msgs/s each
 ```
 
-**Conclusion:** at scale, the fan-out pattern matters more than Kafka throughput. Phase 1 broadcasts to everyone, which is correct for the assignment and demo size. The architecture is designed so viewport-scoped rooms (H3 cells, see [05](#doc-05)) can be added without changing the event contracts.
+**Conclusion:** at scale, the fan-out pattern matters more than Kafka throughput. Phase 1 broadcasts to everyone, which is correct for the assignment and demo size. The architecture is designed so viewport-scoped rooms (H3 cells, see [05](05-realtime-gateway.md#viewport-scoped-fan-out)) can be added without changing the event contracts.
 
 ## Constraints & assumptions
 
@@ -167,7 +166,6 @@ Fan-out (the real bottleneck):
 - Single region. Clock skew between client and server is tolerated up to ±60 s; ordering uses **server** time.
 - The assignment rubric fixes the choice of **Leaflet**, **Socket.IO** and **Kafka**.
 - One developer, about 5 weeks until submission.
-
 
 ---
 
@@ -190,7 +188,7 @@ Each decision below is written as a short ADR: **choice → why → rejected alt
 - **Rejected:** Nx (more powerful but heavier than this project needs); polyrepo (contract changes would need coordinated releases).
 
 ## ADR-03 · Frontend: React 19 + Vite SPA, Leaflet via react-leaflet
-- **Why:** the app sits entirely behind login and is a live, stateful map, so there's nothing to gain from SSR or SEO. Vite gives instant HMR and a static build that any CDN can serve. **Leaflet is named in the rubric.** react-leaflet gives declarative layers, and for performance we drive markers imperatively through refs (see [08](#doc-08)).
+- **Why:** the app sits entirely behind login and is a live, stateful map, so there's nothing to gain from SSR or SEO. Vite gives instant HMR and a static build that any CDN can serve. **Leaflet is named in the rubric.** react-leaflet gives declarative layers, and for performance we drive markers imperatively through refs (see [08](08-frontend.md)).
 - **Supporting libraries:** TanStack Query (REST data: me, history), Zustand (live presence store, which updates many times per second without re-rendering the whole tree), Tailwind CSS + shadcn/ui (accessible components we own), Leaflet canvas renderer + supercluster for many markers.
 - **Rejected:** Next.js (SSR and server components add complexity a map SPA doesn't need, and websocket handling in serverless deployments is awkward); MapLibre GL (better at 10k+ markers with WebGL vector tiles, but the rubric asks for Leaflet; noted as an upgrade path); Redux (too much ceremony for this state).
 
@@ -231,7 +229,7 @@ Each decision below is written as a short ADR: **choice → why → rejected alt
 - **Rejected:** a vendor APM agent (lock-in); console logs only (the prototype).
 
 ## ADR-12 · Testing: Vitest · Testcontainers · Playwright · Artillery
-- See [11-testing-strategy.md](#doc-11). Playwright can **grant geolocation permission and set coordinates**, so the full permission-to-marker flow can be tested end to end in CI.
+- See [11-testing-strategy.md](11-testing-strategy.md). Playwright can **grant geolocation permission and set coordinates**, so the full permission-to-marker flow can be tested end to end in CI.
 
 ## ADR-13 · Runtime & deployment
 - **Local:** Docker Compose (Kafka 4.1, Kafka UI from the maintained Kafbat fork pinned to v1.4.2, Keycloak, Redis, TimescaleDB + PostGIS; Grafana stack in Phase 4). The original `provectuslabs/kafka-ui` project is archived.
@@ -255,7 +253,6 @@ Each decision below is written as a short ADR: **choice → why → rejected alt
 | Frontend | vanilla JS + Leaflet | React 19 + Vite + react-leaflet + Zustand + Tailwind |
 | Observability | JSON console logs | OTel traces + Prometheus + Grafana + Loki |
 | Tests | node:test | Vitest + Testcontainers + Playwright + Artillery |
-
 
 ---
 
@@ -335,7 +332,7 @@ sequenceDiagram
 
   B->>G: location:update {eventId, lat, lng, ts} (ack cb)
   G->>G: session → userId · Zod validate
-  G->>R: SET dedupe:{eventId} NX EX 300 · token-bucket check
+  G->>R: SET loc:dedupe:{userId}:{eventId} pending NX EX 30 · token-bucket + plausibility check
   G->>K: produce(topic=location-updates, key=userId, headers{traceparent})
   K-->>G: ack (partition, offset)   [acks=all, idempotent producer]
   G-->>B: ack {ok, partition, offset}
@@ -362,7 +359,7 @@ sequenceDiagram
   Note over H,DB: crash before offset commit → batch redelivered → idempotent no-op
 ```
 
-## Failure modes (summary; detail in [09](#doc-09))
+## Failure modes (summary; detail in [09](09-observability-reliability.md))
 
 | Failure | User impact | Behaviour |
 |---|---|---|
@@ -372,7 +369,6 @@ sequenceDiagram
 | Gateway pod dies | its sockets reconnect | Socket.IO auto-reconnect to another pod; session in Redis means no re-login |
 | Redis down | rate limit/dedupe fail open; new logins fail | live updates continue (Kafka path); alerts fire |
 | IdP down | new logins fail | existing sessions continue until they expire |
-
 
 ---
 
@@ -473,7 +469,6 @@ Transient sink errors (DB timeout) are **not** sent to the DLQ: retry with expon
 4. **Ordered per user, parallel across users,** thanks to key-based partitioning.
 5. This is how rider/customer tracking works in industry: driver GPS goes into a log, which fans out to the customer app, dispatch, analytics and storage.
 
-
 ---
 
 <a id="doc-05"></a>
@@ -502,12 +497,23 @@ Error codes are a closed enum: `INVALID_PAYLOAD`, `RATE_LIMITED`, `SESSION_EXPIR
 ```
 auth check (socket.data.user, session expiry)
  → Zod parse (reject: INVALID_PAYLOAD)
- → Redis dedupe  SET loc:dedupe:{eventId} NX EX 300   (exists → ack duplicate)
- → Redis token bucket per userId (1/s, burst 3)        (empty → RATE_LIMITED + retryAfterMs)
+ → time checks: occurredAt not further in the future than LOCATION_MAX_CLOCK_SKEW_MS and not older
+   than LOCATION_MAX_AGE_MS                              (reject: INVALID_PAYLOAD)
+ → Redis dedupe  SET loc:dedupe:{userId}:{eventId} pending NX EX 30
+                                                        (value "done" → ack duplicate;
+                                                         value "pending" → UNAVAILABLE + retryAfterMs)
+ → Redis token bucket per userId (1/s, burst 3)        (empty → RATE_LIMITED + retryAfterMs, release dedupe key)
  → enrich (userId, displayName, receivedAt, h3r7, traceparent)
  → produce (await ack)                                  (error → UNAVAILABLE, release dedupe key)
+ → mark dedupe key "done" (EX 300)
  → ack client {partition, offset}
 ```
+
+**Dedupe rules (decided in the Phase 1 review):**
+- The key is scoped per user (`{userId}:{eventId}`), so one user can never block or probe another user's ids.
+- The key is **released** whenever the update was *not* produced: on `RATE_LIMITED` and on `UNAVAILABLE`. Otherwise a retry of a rejected update (same `eventId`) would be acked as a duplicate and lost.
+- The key has two states. It is `pending` (30 s TTL) while the first attempt is still producing, and `done` (300 s TTL) once Kafka acknowledged it. A retry that finds `pending` gets `UNAVAILABLE` with `retryAfterMs`, not `duplicate`, because the first attempt may still fail. Only `done` is acked as a duplicate. If a pod dies mid-publish, `pending` expires after 30 s.
+- The plausibility check (implied speed between consecutive positions, see [06](06-auth-security.md)) **lives in the gateway pipeline** (implemented in Phase 2): bad jumps (`> 300 m/s`) are rejected before Kafka (`INVALID_PAYLOAD`, dedupe key released), so everything on the topic is already plausible. It compares against the user's previous accepted position in Redis (`loc:last:<sub>`, 60 s TTL, see [07](07-data-storage.md)).
 
 ## Fan-out design
 
@@ -523,14 +529,14 @@ Broadcasting to everyone is O(N²). The fix:
 2. The client sends `viewport:set` whenever the map moves; the server computes the covering cells (`polygonToCells`) and joins the socket to `cell:<h3>` rooms (capped at ~50 cells; if zoomed out, it falls back to a coarser resolution or shows clustered counts).
 3. The broadcaster emits each event only to `cell:<event.h3r7>`.
 
-Then each viewer gets only nearby users: about 1.7 M msgs/s at 100k users instead of 3.3 B (see [01](#doc-01)).
+Then each viewer gets only nearby users: about 1.7 M msgs/s at 100k users instead of 3.3 B (see [01](01-requirements.md#capacity-math-design-target)).
 
 ## Connection lifecycle
 
 | Event | Handling |
 |---|---|
 | connect | session from cookie (Redis store) → reject `unauthorized` if absent · join `user:<sub>` + `authenticated` · send `session:ready` + `presence:snapshot` |
-| disconnect | if the socket was sharing: start a **5 s grace timer**; when it fires, check in Redis whether the user has any socket on any pod (`presence:sockets:<sub>` counter); if 0 → produce `presence.offline` |
+| disconnect | if the socket was sharing: start a **5 s grace timer**; when it fires, check in Redis whether the user has any live socket on any pod (`presence:sockets:<sub>` ZSET lease, 60 s TTL / 20 s heartbeat); if 0 → produce `presence.offline` |
 | server shutdown (SIGTERM) | stop accepting → `/readyz` 503 → emit `server:draining` → close sockets gradually over 10 s (avoids a reconnect stampede) → flush producer → leave consumer group |
 | session expiry | checked on each event + by a periodic sweep → `auth:expired` + disconnect |
 
@@ -548,7 +554,6 @@ Then each viewer gets only nearby users: about 1.7 M msgs/s at 100k users instea
 - **Adaptive (SHOULD):** use `speed` to choose the interval: 2 s when moving fast, 10 s when stationary. Saves battery and roughly halves traffic.
 - Retry on ack timeout (5 s) **with the same `eventId`** at most once; then drop the fix (a newer one will come).
 - While disconnected, don't queue old positions. On reconnect, send the newest one only.
-
 
 ---
 
@@ -588,7 +593,7 @@ sequenceDiagram
 | Session store | Redis, idle timeout 30 min (sliding), absolute 8 h |
 | Tokens | never sent to the browser. The refresh token is stored **encrypted (AES-GCM)** in the session, only to keep the IdP session valid and support back-channel logout |
 | User id | OIDC `sub` (namespaced `iss|sub` if more than one IdP is ever supported) |
-| Logout | RP-initiated logout (`end_session_endpoint`, `id_token_hint`) + session destroy + `auth:expired` to every socket of the session |
+| Logout | `POST /auth/logout` (with Origin check) destroys session, emits `auth:expired` to its sockets, and returns **303 See Other** with `Location: <end_session_endpoint?id_token_hint=...>` so the browser navigates directly and JS never reads `id_token` |
 | Back-channel logout *(SHOULD)* | IdP POSTs a logout token → gateway destroys matching sessions and disconnects their sockets |
 
 ### Socket authorization
@@ -604,7 +609,7 @@ sequenceDiagram
 | **Tampering** | teleporting coordinates, 0,0, NaN | Zod ranges; **plausibility check** (implied speed > 300 m/s → flag/drop); server-side `receivedAt` |
 | **Repudiation** | "I never sent that" | every event has eventId, userId, receivedAt, gateway pod, Kafka offset; audit log for auth events |
 | **Information disclosure** | stalking via history | history API only for the owner; live view only for authenticated users; *(COULD)* visibility groups; 30-day retention; no locations in logs at INFO |
-| **Denial of service** | flooding events, huge payloads, connection floods | token bucket per user + per IP at the edge; `maxHttpBufferSize` 4 KB; connection limits per IP; payload schema `.strict()` |
+| **Denial of service** | flooding events, huge payloads, connection floods | Redis token buckets per user (`location:update`, `sharing:stop`); Redis-backed `@fastify/rate-limit` on `/auth/*` (per IP / per session) and `/api/locations/history` (per session); per-IP Redis token bucket on Socket.IO handshakes; `maxHttpBufferSize` 4 KB; payload schema `.strict()` |
 | **Elevation of privilege** | reaching admin endpoints | no admin surface in the app; Kafka/Redis/DB on a private network only |
 
 ## Web security baseline
@@ -620,7 +625,6 @@ sequenceDiagram
 - Data minimisation: store downsampled history only; drop heading and speed from history if not needed.
 - Retention: 30 days of raw history (Timescale retention policy), then aggregates only.
 - Right to erasure: `DELETE /api/locations/history` removes that user's rows (hypertable DELETE by user_id) and produces a tombstone to the compacted `user-last-location` topic.
-
 
 ---
 
@@ -642,9 +646,11 @@ Two stores, two jobs:
 | `sess:<sid>` | string (JSON) | 30 min sliding / 8 h abs | gateway | BFF session |
 | `presence:geo` | GEO sorted set | – (members removed by projector) | presence-projector | `GEOSEARCH` "users near X", snapshot |
 | `presence:user:<sub>` | hash `{lat,lng,name,receivedAt,partition,offset}` | 35 s (refreshed per event) | presence-projector | snapshot payload, freshness |
-| `presence:sockets:<sub>` | counter | 1 h | gateway | "does this user still have a socket anywhere?" |
-| `loc:dedupe:<eventId>` | string | 5 min | gateway | client-retry dedupe |
-| `rl:<sub>` | hash (token bucket, Lua) | 10 s | gateway | per-user rate limit |
+| `presence:offline:<sub>` | string (epoch ms `occurredAt` / `erasedAt`) | 120 s | presence-projector, gateway (erasure) | tombstone preventing in-flight pre-offline or pre-erase `location-updates` from resurrecting ghost markers |
+| `presence:sockets:<sub>` | sorted set (`socketId -> expiresAtMs`) | 60 s lease (refreshed every 20 s) | gateway | "does this user still have a live socket anywhere?" (no drift on >1 h tabs or pod crashes) |
+| `loc:dedupe:<sub>:<eventId>` | string `pending` / `done` | 30 s while `pending`, 5 min once `done` | gateway | client-retry dedupe (per user; see [05](05-realtime-gateway.md)) |
+| `loc:last:<sub>` | string (JSON `{lat,lng,receivedAt}`) | 60 s (updated only after Kafka ack; cleared on erasure) | gateway | previous accepted position for the plausibility check (implied speed ≤ 300 m/s) |
+| `rl:loc:<sub>`, `rl:stop:<sub>`, `rl:ws:<ip>`, `rl:http:*` | hash / counter (Lua / `@fastify/rate-limit`) | per window | gateway | per-user socket/history & per-IP auth/handshake rate limits |
 
 **Stale detection:** presence-projector runs a sweep every 5 s with `ZRANGEBYSCORE presence:lastseen -inf (now-30s)`, removes those users from the GEO set and produces `presence.stale` to `presence-events`. Gateways consume it and send `user:offline`. Because it happens once for the whole cluster, every viewer sees the same state.
 
@@ -654,14 +660,15 @@ Two stores, two jobs:
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE EXTENSION IF NOT EXISTS postgis;
 
--- identity mirror (upserted at login)
+-- identity mirror (upserted in background at login; history-writer also inserts minimal fallback rows ON CONFLICT DO NOTHING so history writes never fail if Postgres was down at login)
 CREATE TABLE users (
   id            TEXT PRIMARY KEY,               -- OIDC sub
   issuer        TEXT NOT NULL,
   display_name  TEXT NOT NULL,
   email         TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_login_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  last_login_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  erased_at     TIMESTAMPTZ                     -- stamped with PostgreSQL now() on DELETE /api/locations/history; history-writer takes FOR SHARE and skips recorded_at <= erased_at
 );
 
 -- time-series history (hypertable)
@@ -726,7 +733,6 @@ Expected cost: about 13k rows/s at the design target, which is well within one t
 ## Backups & migrations
 - Migrations: Drizzle Kit generates SQL, which is reviewed in the PR and applied by a one-shot `migrate` job before deploy (never on app boot in production).
 - Backups: daily `pg_dump` or WAL-G to object storage, 7-day PITR. Redis is a cache/projection and can be rebuilt from Kafka (no backup needed).
-
 
 ---
 
@@ -897,9 +903,9 @@ These values first differed between this part and other plan files. **Resolved 2
 
 | Item | Agreed value | Status |
 |---|---|---|
-| Heartbeat when stationary | 15 s | ✅ [05](#doc-05) updated |
+| Heartbeat when stationary | 15 s | ✅ [05](05-realtime-gateway.md) updated |
 | Stale thresholds | peers fade at 25 s, server removes at 30 s, client removes at 35 s (backstop) | ✅ consistent; in `DEFAULT_TIMINGS` and `.env.example` |
-| History endpoint | `GET /api/locations/history?window=30m` (also `from&to&limit`); `DELETE` for erasure | ✅ [06](#doc-06) and [07](#doc-07) updated |
+| History endpoint | `GET /api/locations/history?window=30m` (also `from&to&limit`); `DELETE` for erasure | ✅ [06](06-auth-security.md) and [07](07-data-storage.md) updated |
 | Session endpoint | `/api/auth/me` in v1 | the v0 prototype keeps `/api/me`; no change needed |
 
 Note that a 15 s heartbeat against a 30 s server threshold tolerates only one missed heartbeat. If that proves flaky in testing, lower the heartbeat to 10 s rather than raising the threshold.
@@ -908,7 +914,7 @@ Note that a 15 s heartbeat against a 30 s server threshold tolerates only one mi
 
 # Part 3 · Visual Design System: "Signal"
 
-> Added 2026-11-25, revised after review of the "floating islands" notes (same day). This is the final visual language. **Part 3 overrides Part 2** on colours, panel styling and marker animation. Part 2 still defines the screens, states and behaviour. The same rules are in the project-level [`DESIGN.md`](../DESIGN.md), which is what a coding agent should read first.
+> Added 2026-11-25, revised after review of the "floating islands" notes (same day). This is the final visual language. **Part 3 overrides Part 2** on colours, panel styling and marker animation. Part 2 still defines the screens, states and behaviour. The same rules are in the project-level [`DESIGN.md`](../../DESIGN.md), which is what a coding agent should read first.
 
 ## 1. Direction
 
@@ -1152,7 +1158,6 @@ Check current versions of every package before installing.
 
 Behaviour in Part 2 (states A to D, heartbeat, stale thresholds, store rules, simulator) is unchanged.
 
-
 ---
 
 <a id="doc-09"></a>
@@ -1215,7 +1220,6 @@ Batch consumers use **span links** (one batch span links to N producer spans). S
 - [x] Timeouts on every network call; exponential backoff with jitter
 - [x] Bounded memory: TTLs and caps on every in-memory structure
 - [ ] Chaos drills (COULD): kill a broker, kill Postgres, kill a gateway pod mid-demo and show recovery
-
 
 ---
 
@@ -1304,7 +1308,7 @@ on main:
 Turborepo remote cache keeps PR runs fast; only affected apps are rebuilt and tested.
 
 ## Kubernetes target (documented, COULD)
-- Gateway `Deployment` + HPA on `socket_connections` (custom metric) and event-loop lag; `PodDisruptionBudget`; `preStop` drain hook (see [05](#doc-05)).
+- Gateway `Deployment` + HPA on `socket_connections` (custom metric) and event-loop lag; `PodDisruptionBudget`; `preStop` drain hook (see [05](05-realtime-gateway.md#connection-lifecycle)).
 - Ingress (NGINX) with WebSocket support and cookie affinity.
 - Consumers as `Deployment`s; replicas ≤ partition count; KEDA can scale on Kafka lag.
 - Strimzi `Kafka` + `KafkaTopic` CRs (topics as code), `min.insync.replicas=2`.
@@ -1314,7 +1318,6 @@ Turborepo remote cache keeps PR runs fast; only affected apps are rebuilt and te
 - TypeScript `strict`, `noUncheckedIndexedAccess`.
 - ESLint (typescript-eslint, import order), Prettier, **conventional commits** + commitlint, Husky pre-commit (lint-staged).
 - PR template: what/why, screenshots, test evidence. Branch protection: CI green + 1 review.
-
 
 ---
 
@@ -1346,8 +1349,7 @@ Turborepo remote cache keeps PR runs fast; only affected apps are rebuilt and te
 10. **DB outage:** stop Postgres for 60 s while sending → no client errors; after restart all rows present (minus downsampled).
 
 ## Coverage policy
-Line coverage is not the goal. Every **requirement ID** in [01](#doc-01) maps to at least one automated test, tracked in a table in the README.
-
+Line coverage is not the goal. Every **requirement ID** in [01](01-requirements.md) maps to at least one automated test, tracked in a table in the README.
 
 ---
 
@@ -1383,7 +1385,7 @@ The current JS prototype **stays untouched and working** the whole time. It is t
 
 ## Demo video script (8–10 min)
 
-1. **Architecture (1.5 min):** the diagram from [03](#doc-03); one sentence per component.
+1. **Architecture (1.5 min):** the diagram from [03](03-system-architecture.md); one sentence per component.
 2. **Login (1 min):** alice in a normal window, bob in incognito, through the Keycloak screen; show the HttpOnly cookie and that no token is in JS.
 3. **Permission (0.5 min):** prompt → allow; show the denied state + simulate fallback.
 4. **Live movement (1.5 min):** both sharing; markers glide; diagnostics show partition/offset per update.
@@ -1391,4 +1393,3 @@ The current JS prototype **stays untouched and working** the whole time. It is t
 6. **Resilience (1.5 min):** stop history-writer → map still live, lag grows → restart → lag drains; send a duplicate → ignored; close bob's tab → marker removed.
 7. **Persistence (1 min):** history layer from Timescale; explain downsampling + batching numbers.
 8. **Trade-offs (1 min):** why Kafka, why not direct DB writes, how it scales (viewport fan-out).
-

@@ -23,6 +23,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Format check
+        run: npm run v1:format:check
+
       - name: Lint
         run: npm run v1:lint
 
@@ -37,6 +40,20 @@ jobs:
 
       - name: Prototype tests (safety net)
         run: npm test
+
+  secrets-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   gateway-integration:
     # Phase 1 exit checks. Part 1 uses Testcontainers (a throwaway Redis). Part 2 starts the

@@ -1,5 +1,6 @@
 import { SessionUserSchema, type SessionUser } from '@llt/contracts';
 import type { Redis } from 'ioredis';
+import type { Logger } from 'pino';
 import { z } from 'zod';
 import { newSessionId, sessionKeyId } from '../crypto.js';
 
@@ -41,6 +42,7 @@ export interface SessionStoreOptions {
   secret: string;
   pendingTtlMs?: number;
   now?: () => number;
+  logger?: Pick<Logger, 'warn'>;
 }
 
 const StoredSessionSchema = z.object({
@@ -128,8 +130,17 @@ export class RedisSessionStore implements SessionStore {
   async takePending(state: string): Promise<PendingLogin | null> {
     const raw = await this.redis.getdel(`oidc:pending:${state}`);
     if (!raw) return null;
-    const parsed = PendingSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
+    try {
+      const parsed = PendingSchema.safeParse(JSON.parse(raw));
+      if (!parsed.success) {
+        this.options.logger?.warn('corrupt pending login payload ignored');
+        return null;
+      }
+      return parsed.data;
+    } catch {
+      this.options.logger?.warn('unparseable pending login JSON ignored');
+      return null;
+    }
   }
 
   async ping(): Promise<boolean> {

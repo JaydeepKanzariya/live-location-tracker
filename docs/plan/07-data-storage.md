@@ -14,10 +14,11 @@ Two stores, two jobs:
 | `sess:<sid>` | string (JSON) | 30 min sliding / 8 h abs | gateway | BFF session |
 | `presence:geo` | GEO sorted set | – (members removed by projector) | presence-projector | `GEOSEARCH` "users near X", snapshot |
 | `presence:user:<sub>` | hash `{lat,lng,name,receivedAt,partition,offset}` | 35 s (refreshed per event) | presence-projector | snapshot payload, freshness |
-| `presence:sockets:<sub>` | counter | 1 h | gateway | "does this user still have a socket anywhere?" |
+| `presence:offline:<sub>` | string (epoch ms `occurredAt` / `erasedAt`) | 120 s | presence-projector, gateway (erasure) | tombstone preventing in-flight pre-offline or pre-erase `location-updates` from resurrecting ghost markers |
+| `presence:sockets:<sub>` | sorted set (`socketId -> expiresAtMs`) | 60 s lease (refreshed every 20 s) | gateway | "does this user still have a live socket anywhere?" (no drift on >1 h tabs or pod crashes) |
 | `loc:dedupe:<sub>:<eventId>` | string `pending` / `done` | 30 s while `pending`, 5 min once `done` | gateway | client-retry dedupe (per user; see [05](05-realtime-gateway.md)) |
-| `loc:last:<sub>` | string (JSON `{lat,lng,receivedAt}`) | 60 s | gateway | previous position for the plausibility check (implied speed) |
-| `rl:<sub>` | hash (token bucket, Lua) | 10 s | gateway | per-user rate limit |
+| `loc:last:<sub>` | string (JSON `{lat,lng,receivedAt}`) | 60 s (updated only after Kafka ack; cleared on erasure) | gateway | previous accepted position for the plausibility check (implied speed ≤ 300 m/s) |
+| `rl:loc:<sub>`, `rl:stop:<sub>`, `rl:ws:<ip>`, `rl:http:*` | hash / counter (Lua / `@fastify/rate-limit`) | per window | gateway | per-user socket/history & per-IP auth/handshake rate limits |
 
 **Stale detection:** presence-projector runs a sweep every 5 s with `ZRANGEBYSCORE presence:lastseen -inf (now-30s)`, removes those users from the GEO set and produces `presence.stale` to `presence-events`. Gateways consume it and send `user:offline`. Because it happens once for the whole cluster, every viewer sees the same state.
 
@@ -27,14 +28,15 @@ Two stores, two jobs:
 CREATE EXTENSION IF NOT EXISTS timescaledb;
 CREATE EXTENSION IF NOT EXISTS postgis;
 
--- identity mirror (upserted at login)
+-- identity mirror (upserted in background at login; history-writer also inserts minimal fallback rows ON CONFLICT DO NOTHING so history writes never fail if Postgres was down at login)
 CREATE TABLE users (
   id            TEXT PRIMARY KEY,               -- OIDC sub
   issuer        TEXT NOT NULL,
   display_name  TEXT NOT NULL,
   email         TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
-  last_login_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  last_login_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  erased_at     TIMESTAMPTZ                     -- stamped with PostgreSQL now() on DELETE /api/locations/history; history-writer takes FOR SHARE and skips recorded_at <= erased_at
 );
 
 -- time-series history (hypertable)

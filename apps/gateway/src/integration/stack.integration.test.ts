@@ -147,11 +147,16 @@ describe('real Keycloak login', () => {
 
     const out = await fetch(`${pod.baseUrl}/auth/logout`, {
       method: 'POST',
+      redirect: 'manual',
       headers: { cookie: sid, origin: ORIGIN },
     });
-    const { redirectTo } = (await out.json()) as { redirectTo: string };
+    expect(out.status).toBe(303);
+    const redirectTo = out.headers.get('location') ?? '';
     expect(redirectTo).toContain('/protocol/openid-connect/logout');
     expect(redirectTo).toContain('id_token_hint=');
+    const body = await out.text();
+    expect(body).not.toContain('redirectTo');
+    expect(body).not.toContain('id_token_hint');
     await expired;
     expect((await fetch(`${pod.baseUrl}/auth/me`, { headers: { cookie: sid } })).status).toBe(401);
 

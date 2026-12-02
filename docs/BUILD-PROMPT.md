@@ -55,10 +55,10 @@ At the end of each phase: run the checks listed, update `docs/STATUS.md`, and po
 *Check:* `npm install`, `npm run v1:build`, `npm run v1:test` pass from a clean clone; `npm run v1:infra:up` + `npm run v1:infra:smoke` pass (also runs in CI). **Status: done 2026-11-26 with review fixes; CI green including the infra smoke test.**
 
 **Phase 1: Auth and gateway.** Fastify BFF OIDC (PKCE, Redis sessions, logout), Socket.IO handshake auth with Origin check, Zod validation, Redis dedupe and token bucket, idempotent producer, broadcaster consumer.
-*Check:* integration tests (Testcontainers) for: unauthenticated socket rejected, spoofed `userId` ignored, duplicate `eventId` produces one Kafka record, rate limit, invalid payloads, session expiry. A real login through Keycloak works in a browser.
+*Check:* integration tests (Testcontainers) for: unauthenticated socket rejected, spoofed `userId` ignored, duplicate `eventId` produces one Kafka record, rate limit, invalid payloads, session expiry. A real login through Keycloak works in a browser. **Status: done 2026-12-01 (PR #1); CI green.**
 
 **Phase 2: Pipelines.** `history-writer` (batch, downsample, Timescale, pause/resume on DB failure, DLQ), `presence-projector` (Redis GEO, stale events), `presence-events` topic, history API.
-*Check:* replay test (crash before offset commit, then restart, row count unchanged); stop Postgres for 60 s while publishing, then confirm all rows arrive after restart; Kafka UI shows all consumer groups with lag near 0.
+*Check:* replay test (crash before offset commit, then restart, row count unchanged); stop Postgres for 60 s while publishing, then confirm all rows arrive after restart; Kafka UI shows all consumer groups with lag near 0. **Status: done 2026-12-02 (PR #2); CI green including test:stack.**
 
 **Phase 3: Frontend.** React + Vite app per `docs/plan/08-frontend.md` Parts 2 and 3, including all states (signed out, permission prompt/denied/unavailable, reconnecting, expired session, empty, history).
 *Check:* Playwright two-user test (alice and bob logged in through Keycloak, geolocation mocked) proves alice's marker moves on bob's map and disappears after logout. Run through `DESIGN.md`'s "not made by a template" checklist. Take screenshots.

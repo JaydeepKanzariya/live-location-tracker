@@ -22,12 +22,15 @@ wait_for() {
 }
 
 kafka_topics_ready() {
-  local topics
+  local desc
   # MSYS_NO_PATHCONV stops Git Bash on Windows rewriting the container path below into a Windows path.
-  topics=$(MSYS_NO_PATHCONV=1 "${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list)
-  for t in location-updates presence-events user-last-location location-updates.dlq; do
-    grep -qx "$t" <<<"$topics" || return 1
-  done
+  desc=$(MSYS_NO_PATHCONV=1 "${COMPOSE[@]}" exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe)
+
+  # Assert partitions, retention, and cleanup policy for all 4 v1 topics (not just existence).
+  grep -Eq 'Topic: location-updates[[:space:]].*PartitionCount: 3.*Configs: .*retention\.ms=86400000' <<<"$desc" || return 1
+  grep -Eq 'Topic: presence-events[[:space:]].*PartitionCount: 3.*Configs: .*retention\.ms=86400000' <<<"$desc" || return 1
+  grep -Eq 'Topic: user-last-location[[:space:]].*PartitionCount: 3.*Configs: .*cleanup\.policy=compact' <<<"$desc" || return 1
+  grep -Eq 'Topic: location-updates\.dlq[[:space:]].*PartitionCount: 1.*Configs: .*retention\.ms=1209600000' <<<"$desc" || return 1
 }
 
 keycloak_ready() {

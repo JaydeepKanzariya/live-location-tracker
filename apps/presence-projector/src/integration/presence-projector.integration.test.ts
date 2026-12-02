@@ -223,6 +223,46 @@ describe('presence-projector integration (real Redis)', () => {
     await projector.stop();
   });
 
+  it('[A3] real Redis: a lagging pre-erase location after the erase tombstone creates no presence entry and no user-last-location record', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const store = new RedisPresenceProjectionStore(redis);
+    const projector = new PresenceProjector({
+      bus,
+      store,
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      userTtlSec: 35,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => BASE_NOW + 10_000,
+    });
+    await projector.start();
+
+    // The gateway erase path wrote this tombstone at the DB erase time (BASE_NOW + 9_000).
+    await redis.set(`${PRESENCE_KEYS.OFFLINE_PREFIX}alice-sub`, String(BASE_NOW + 9_000), 'EX', 120);
+
+    // A pre-erase event (receivedAt before the erase time) is still lagging in Kafka.
+    await bus.publish({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      key: 'alice-sub',
+      value: JSON.stringify(makeLocation({ receivedAt: BASE_NOW + 8_000 })),
+    });
+
+    expect(await redis.exists(`${PRESENCE_KEYS.USER_PREFIX}alice-sub`)).toBe(0);
+    expect(await redis.zscore(PRESENCE_KEYS.GEO, 'alice-sub')).toBeNull();
+    expect(await redis.zscore(PRESENCE_KEYS.LAST_SEEN, 'alice-sub')).toBeNull();
+    const compacted = bus
+      .getPublishedRecords(TOPIC_NAMES.USER_LAST_LOCATION)
+      .filter((r) => r.value !== null);
+    expect(compacted).toHaveLength(0);
+
+    await projector.stop();
+  });
+
   it('real Redis: writes offline tombstone with TTL so in-flight pre-offline locations do not resurrect a ghost marker', async () => {
     const bus = new InMemoryEventBus(1);
     await bus.connect();

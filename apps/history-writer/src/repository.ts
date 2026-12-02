@@ -8,10 +8,18 @@ export interface WriteBatchResult {
   historyInserted: number;
   latestUpserted: number;
   skippedErased?: number;
+  /**
+   * `event_id`s of the `location_history` rows this call ACTUALLY inserted (excludes rows skipped
+   * by the erasure marker or by `ON CONFLICT DO NOTHING`). The writer advances its per-user
+   * downsampling state only from these.
+   */
+  insertedEventIds: ReadonlySet<string>;
 }
 
 export interface HistoryRepository {
   getLastKeptForUsers(userIds: readonly string[]): Promise<Map<string, KeptPoint>>;
+  /** `users.erased_at` (epoch ms) for each given user that has an erasure marker. */
+  getErasedAtForUsers(userIds: readonly string[]): Promise<Map<string, number>>;
   writeBatch(plan: WritePlan): Promise<WriteBatchResult>;
 }
 
@@ -75,9 +83,25 @@ export class PostgresHistoryRepository implements HistoryRepository {
     return result;
   }
 
+  async getErasedAtForUsers(userIds: readonly string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (userIds.length === 0) return out;
+    const { rows } = await this.pool.query<{ id: string; erased_at: Date }>(
+      `SELECT id, erased_at FROM users WHERE id = ANY($1::text[]) AND erased_at IS NOT NULL`,
+      [userIds],
+    );
+    for (const row of rows) out.set(row.id, row.erased_at.getTime());
+    return out;
+  }
+
   async writeBatch(plan: WritePlan): Promise<WriteBatchResult> {
     if (plan.historyRows.length === 0 && plan.latestRows.length === 0) {
-      return { historyInserted: 0, latestUpserted: 0, skippedErased: 0 };
+      return {
+        historyInserted: 0,
+        latestUpserted: 0,
+        skippedErased: 0,
+        insertedEventIds: new Set<string>(),
+      };
     }
 
     const client = await this.pool.connect();
@@ -114,10 +138,11 @@ export class PostgresHistoryRepository implements HistoryRepository {
       });
       const skippedErased = plan.historyRows.length - historyRows.length;
 
-      let historyInserted = 0;
+      const insertedEventIds = new Set<string>();
       for (const chunk of chunkArray(historyRows, MAX_ROWS_PER_STATEMENT)) {
-        historyInserted += await this.insertHistoryChunk(client, chunk);
+        for (const id of await this.insertHistoryChunk(client, chunk)) insertedEventIds.add(id);
       }
+      const historyInserted = insertedEventIds.size;
 
       let latestUpserted = 0;
       for (const chunk of chunkArray(latestRows, MAX_ROWS_PER_STATEMENT)) {
@@ -125,7 +150,7 @@ export class PostgresHistoryRepository implements HistoryRepository {
       }
 
       await client.query('COMMIT');
-      return { historyInserted, latestUpserted, skippedErased };
+      return { historyInserted, latestUpserted, skippedErased, insertedEventIds };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;
@@ -195,8 +220,8 @@ export class PostgresHistoryRepository implements HistoryRepository {
   private async insertHistoryChunk(
     client: pg.PoolClient,
     rows: readonly HistoryRow[],
-  ): Promise<number> {
-    if (rows.length === 0) return 0;
+  ): Promise<string[]> {
+    if (rows.length === 0) return [];
     const params: unknown[] = [];
     const valuesSql = rows.map((row, idx) => {
       const b = idx * 11;
@@ -216,7 +241,7 @@ export class PostgresHistoryRepository implements HistoryRepository {
       return `($${b + 1}::timestamptz, $${b + 2}::text, $${b + 3}::uuid, ST_SetSRID(ST_MakePoint($${b + 4}::double precision, $${b + 5}::double precision), 4326)::geography, $${b + 6}::real, $${b + 7}::real, $${b + 8}::real, $${b + 9}::text, $${b + 10}::smallint, $${b + 11}::bigint)`;
     });
 
-    const res = await client.query(
+    const res = await client.query<{ event_id: string }>(
       `INSERT INTO location_history (
          recorded_at, user_id, event_id, geom,
          accuracy_m, speed_mps, heading_deg, source,
@@ -233,10 +258,11 @@ export class PostgresHistoryRepository implements HistoryRepository {
        )
        JOIN users u ON u.id = v.user_id
        WHERE u.erased_at IS NULL OR v.recorded_at > u.erased_at
-       ON CONFLICT (user_id, recorded_at, event_id) DO NOTHING`,
+       ON CONFLICT (user_id, recorded_at, event_id) DO NOTHING
+       RETURNING event_id::text AS event_id`,
       params,
     );
-    return res.rowCount ?? 0;
+    return res.rows.map((r) => r.event_id);
   }
 
   private async upsertLatestChunk(

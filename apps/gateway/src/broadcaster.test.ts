@@ -25,6 +25,7 @@ async function setup(
   groupId = 'broadcaster-gateway-1',
   bus = new InMemoryEventBus(3),
   now = NOW,
+  dlqTopic?: string,
 ) {
   await bus.connect();
   const emitted: { room: string; event: string; payload: unknown }[] = [];
@@ -45,6 +46,7 @@ async function setup(
     staleAfterMs: 30_000,
     now: () => now,
     logger,
+    ...(dlqTopic ? { dlqTopic } : {}),
   });
   await broadcaster.start();
   const publish = (e: LocationUpdatedEvent) =>
@@ -111,6 +113,13 @@ describe('Broadcaster', () => {
     expect(dlq).toHaveBeenCalledTimes(2);
     expect(emitted).toHaveLength(1);
     expect((emitted[0]!.payload as { userId: string }[]).map((e) => e.userId)).toEqual(['alice']);
+  });
+
+  it('[B1] sends poison records to the configured dlqTopic, not the hard-coded default', async () => {
+    const { bus } = await setup('broadcaster-dlq', new InMemoryEventBus(3), NOW, 'custom.dlq');
+    await bus.publish({ topic: 'location-updates', key: 'x', value: '{not json' });
+    expect(bus.getPublishedRecords('custom.dlq')).toHaveLength(1);
+    expect(bus.getPublishedRecords('location-updates.dlq')).toHaveLength(0);
   });
 
   it('STALE: drops records older than staleAfterMs (a restarted pod must not replay its backlog as live)', async () => {
@@ -260,5 +269,52 @@ describe('Broadcaster', () => {
     broadcaster.flush();
     const batches = emitted.filter((e) => e.event === 'location:batch');
     expect(batches).toHaveLength(1);
+  });
+
+  it('[B4] ignores presence.offline and presence.stale older than the newest location seen for that user, keeping their pending update', async () => {
+    const { bus, broadcaster, emitted, publish } = await setup(
+      'broadcaster-b4',
+      new InMemoryEventBus(3),
+      10_000,
+    );
+
+    // User sends a fresh location at t=9_000 (currently buffered in pending).
+    await publish(event('alice', 23.05, 9_000));
+
+    // A late presence.offline (occurredAt=8_000) and presence.stale (lastSeenAt=8_500) arrive
+    // AFTER the t=9_000 update -> both must be ignored so Alice's live marker is not hidden!
+    await bus.publish({
+      topic: 'presence-events',
+      key: 'alice',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.offline',
+        eventId: crypto.randomUUID(),
+        occurredAt: 8_000,
+        userId: 'alice',
+        reason: 'disconnected',
+      }),
+    });
+    await bus.publish({
+      topic: 'presence-events',
+      key: 'alice',
+      value: JSON.stringify({
+        schemaVersion: 1,
+        type: 'presence.stale',
+        eventId: crypto.randomUUID(),
+        occurredAt: 9_500,
+        userId: 'alice',
+        lastSeenAt: 8_500,
+      }),
+    });
+
+    broadcaster.flush();
+    expect(emitted.filter((e) => e.event === 'user:offline')).toHaveLength(0);
+    const batches = emitted.filter((e) => e.event === 'location:batch');
+    expect(batches).toHaveLength(1);
+    expect((batches[0]!.payload as { userId: string; lat: number }[])[0]).toMatchObject({
+      userId: 'alice',
+      lat: 23.05,
+    });
   });
 });

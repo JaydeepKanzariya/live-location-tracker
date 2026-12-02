@@ -20,6 +20,8 @@ export interface PresenceProjectorOptions {
   lastLocationTopic: string;
   /** Shared consumer group (`presence-projector`) so partitions split across replicas. */
   groupId: string;
+  /** DLQ topic for poison records (`KAFKA_DLQ_TOPIC`); defaults to the bus default when unset. */
+  dlqTopic?: string;
   staleAfterMs: number;
   sweepIntervalMs: number;
   userTtlSec: number;
@@ -305,6 +307,7 @@ export class PresenceProjector {
       rawValue: msg.value,
       errorMessage,
       headers: msg.headers,
+      ...(this.options.dlqTopic ? { dlqTopic: this.options.dlqTopic } : {}),
     });
   }
 

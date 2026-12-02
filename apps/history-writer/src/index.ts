@@ -2,6 +2,7 @@ import { HistoryWriterEnvSchema, loadConfig } from '@llt/config';
 import { KafkaEventBus } from '@llt/kafka';
 import { createLogger } from '@llt/observability';
 import pg from 'pg';
+import { buildHistoryWriterPoolConfig } from './db/pool.js';
 import { PostgresHistoryRepository } from './repository.js';
 import { HistoryWriter } from './writer.js';
 
@@ -18,11 +19,7 @@ import { HistoryWriter } from './writer.js';
 const config = loadConfig(HistoryWriterEnvSchema);
 const logger = createLogger({ service: 'history-writer', level: config.LOG_LEVEL });
 
-const pool = new pg.Pool({
-  connectionString: config.DATABASE_URL,
-  max: 10,
-  connectionTimeoutMillis: 5_000,
-});
+const pool = new pg.Pool(buildHistoryWriterPoolConfig(config));
 pool.on('error', (err) => logger.error({ err: err.message }, 'postgres pool error'));
 
 const bus = new KafkaEventBus({
@@ -46,6 +43,7 @@ const writer = new HistoryWriter({
   repo: new PostgresHistoryRepository(pool),
   topic: config.KAFKA_TOPIC,
   groupId: config.KAFKA_DB_WRITER_GROUP,
+  dlqTopic: config.KAFKA_DLQ_TOPIC,
   batchMaxSize: config.DB_BATCH_MAX_SIZE,
   downsample: {
     minDistanceM: config.HISTORY_MIN_DISTANCE_M,

@@ -106,6 +106,10 @@ export class TestEnv {
       APP_BASE_URL: APP_URL,
       CORS_ALLOWED_ORIGINS: `${ORIGIN},${APP_URL}`,
       REDIS_URL: this.redisContainer.getConnectionUrl(),
+      // High defaults for shared integration pods from 127.0.0.1; A8 tests override with tight limits.
+      RATE_LIMIT_AUTH_MAX: '1000',
+      RATE_LIMIT_HISTORY_MAX: '1000',
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: '1000',
       ...env,
     });
     const redis = new Redis(this.redisContainer.getConnectionUrl());
@@ -150,9 +154,9 @@ export class TestEnv {
 
   socket(
     pod: Pod,
-    opts: { cookie?: string; origin?: string | null } = {},
+    opts: { cookie?: string; origin?: string | null; headers?: Record<string, string> } = {},
   ): ClientSocket {
-    const extraHeaders: Record<string, string> = {};
+    const extraHeaders: Record<string, string> = { ...(opts.headers ?? {}) };
     if (opts.cookie) extraHeaders['cookie'] = opts.cookie;
     if (opts.origin !== null) extraHeaders['origin'] = opts.origin ?? ORIGIN;
     const s: ClientSocket = connect(pod.baseUrl, {

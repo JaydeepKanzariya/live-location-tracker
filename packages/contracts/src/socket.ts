@@ -55,6 +55,7 @@ export const SessionUserSchema = z.strictObject({
 export type SessionUser = z.infer<typeof SessionUserSchema>;
 
 export const SessionSettingsSchema = z.strictObject({
+  sendIntervalMs: z.number().int().positive(),
   minIntervalMs: z.number().int().positive(),
   heartbeatMs: z.number().int().positive(),
   staleFadeMs: z.number().int().positive(),

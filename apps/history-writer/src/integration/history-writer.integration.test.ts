@@ -480,4 +480,69 @@ describe('history-writer integration (TimescaleDB + PostGIS)', () => {
     expect(bobHist).toBe(0);
     expect(bobLatest).toBe(0);
   });
+
+  it('[A2] after DELETE, a nearby point within 30 s of the pre-erase point is stored (stale downsampling state dropped)', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const writer = new HistoryWriter({
+      bus,
+      repo: new PostgresHistoryRepository(pool),
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+    const batchOf = (messages: ConsumedMessage[]) => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages,
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+    const dbNowMs = (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now.getTime();
+    const countRows = async (): Promise<number> =>
+      Number(
+        (
+          await pool.query<{ count: string }>(
+            'SELECT count(*) FROM location_history WHERE user_id = $1',
+            ['erin-sub'],
+          )
+        ).rows[0]!.count,
+      );
+
+    // The user shares: the writer keeps this point and caches it as the last-kept state.
+    await writer.handleBatch(
+      batchOf([makeMessage(0, { userId: 'erin-sub', receivedAt: dbNowMs - 10_000 })]),
+    );
+    expect(await countRows()).toBe(1);
+
+    // DELETE /api/locations/history: erase marker from the DB clock, rows removed.
+    await pool.query(
+      `INSERT INTO users (id, issuer, display_name, erased_at)
+       VALUES ('erin-sub', 'unknown', 'erin-sub', now())
+       ON CONFLICT (id) DO UPDATE SET erased_at = GREATEST(COALESCE(users.erased_at, now()), now())`,
+    );
+    await pool.query('DELETE FROM location_history WHERE user_id = $1', ['erin-sub']);
+    await pool.query('DELETE FROM user_last_location WHERE user_id = $1', ['erin-sub']);
+    expect(await countRows()).toBe(0);
+
+    // Same position, 5 s after the pre-erase point and AFTER the erase: must be stored.
+    await writer.handleBatch(
+      batchOf([makeMessage(1, { userId: 'erin-sub', receivedAt: dbNowMs + 5_000 })]),
+    );
+    expect(await countRows()).toBe(1);
+  });
+
+  it('[F10][C4] migration installs a 30-day TimescaleDB retention policy on location_history', async () => {
+    const { rows } = await pool.query<{ drop_after: string }>(
+      `SELECT config->>'drop_after' AS drop_after
+       FROM timescaledb_information.jobs
+       WHERE proc_name = 'policy_retention'
+         AND hypertable_name = 'location_history'`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.drop_after).toBe('30 days');
+  });
 });
