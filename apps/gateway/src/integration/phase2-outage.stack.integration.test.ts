@@ -392,4 +392,62 @@ describe('Phase 2 full-stack pipelines, 60 s DB outage, and Kafka UI lag', () =>
     expect(presGroup!.consumerLag ?? 0).toBeLessThanOrEqual(2);
     expect(bcastGroup!.consumerLag ?? 0).toBeLessThanOrEqual(2);
   });
+
+  it('[F9][C2] STALE PATH END TO END: user goes silent -> projector sweep emits presence.stale -> broadcaster delivers user:offline to another socket', async () => {
+    // Spawn a short-threshold presence-projector so the stale sweep fires in ~3 s against real Redis + Kafka.
+    const fastProjector = spawnWorker('apps/presence-projector/dist/index.js', {
+      LOCATION_STALE_AFTER_MS: '2000',
+      LOCATION_STALE_SWEEP_MS: '500',
+      PRESENCE_USER_TTL_SEC: '10',
+      KAFKA_PRESENCE_GROUP: `presence-projector-f9-${crypto.randomUUID().slice(0, 8)}`,
+    });
+    try {
+      await sleep(3_000);
+      const [alice, bob] = await Promise.all([
+        loginViaKeycloak(baseUrl, 'alice', 'alice'),
+        loginViaKeycloak(baseUrl, 'bob', 'bob'),
+      ]);
+      await redis.del(`loc:last:${alice.user.sub}`);
+
+      const aliceSock: ClientSocket = connectSocket(baseUrl, {
+        transports: ['websocket'],
+        extraHeaders: { cookie: alice.sid, origin: ORIGIN },
+        reconnection: false,
+      });
+      const bobSock: ClientSocket = connectSocket(baseUrl, {
+        transports: ['websocket'],
+        extraHeaders: { cookie: bob.sid, origin: ORIGIN },
+        reconnection: false,
+      });
+      try {
+        await once(aliceSock, 'session:ready', 10_000);
+        await once(bobSock, 'session:ready', 10_000);
+
+        const offlinePromise = new Promise<{ userId: string; reason: string }>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('timed out waiting for user:offline(stale)')),
+            15_000,
+          );
+          bobSock.on('user:offline', (evt) => {
+            if (evt.userId === alice.user.sub && evt.reason === 'stale') {
+              clearTimeout(timer);
+              resolve(evt);
+            }
+          });
+        });
+
+        // Alice sends one fresh fix and then goes completely silent.
+        const ack = await sendUpdate(aliceSock, { lat: 23.0225, lng: 72.5714 });
+        expect(ack.ok).toBe(true);
+
+        // Projector sweeps after 2 s -> publishes `presence.stale` -> broadcaster emits `user:offline` to Bob.
+        expect(await offlinePromise).toEqual({ userId: alice.user.sub, reason: 'stale' });
+      } finally {
+        aliceSock.close();
+        bobSock.close();
+      }
+    } finally {
+      await stopWorker(fastProjector);
+    }
+  });
 });
