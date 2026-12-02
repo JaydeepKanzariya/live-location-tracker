@@ -8,3 +8,5 @@ src/
 public/
 test/
 scripts/
+docker-compose.yml
+DESIGN.md

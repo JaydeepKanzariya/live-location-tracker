@@ -1,0 +1,21 @@
+title = "Live Location Tracker gitleaks configuration"
+
+[extend]
+# Keep the full default gitleaks ruleset active for all files and history.
+useDefault = true
+
+# Allowlist ONLY the known local-development default SESSION_ENCRYPTION_KEY placeholder
+# (`0123456789abcdef` repeated 4 times) in the two files where it is intentionally published.
+# Production startup strictly refuses this value via `GatewayEnvSchema` in packages/config.
+# `condition = "AND"` requires BOTH the exact file path AND the exact dev placeholder value,
+# so any real secret added to these files (or anywhere else) is still caught.
+[[allowlists]]
+description = "Local-dev default SESSION_ENCRYPTION_KEY in packages/config and .env.example (rejected in production by GatewayEnvSchema)"
+condition = "AND"
+paths = [
+  '''^packages/config/src/index\.ts$''',
+  '''^\.env\.example$''',
+]
+regexes = [
+  '''0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef''',
+]
