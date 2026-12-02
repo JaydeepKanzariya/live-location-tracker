@@ -32,7 +32,7 @@ sequenceDiagram
 | Session store | Redis, idle timeout 30 min (sliding), absolute 8 h |
 | Tokens | never sent to the browser. The refresh token is stored **encrypted (AES-GCM)** in the session, only to keep the IdP session valid and support back-channel logout |
 | User id | OIDC `sub` (namespaced `iss|sub` if more than one IdP is ever supported) |
-| Logout | RP-initiated logout (`end_session_endpoint`, `id_token_hint`) + session destroy + `auth:expired` to every socket of the session |
+| Logout | `POST /auth/logout` (with Origin check) destroys session, emits `auth:expired` to its sockets, and returns **303 See Other** with `Location: <end_session_endpoint?id_token_hint=...>` so the browser navigates directly and JS never reads `id_token` |
 | Back-channel logout *(SHOULD)* | IdP POSTs a logout token → gateway destroys matching sessions and disconnects their sockets |
 
 ### Socket authorization
@@ -48,7 +48,7 @@ sequenceDiagram
 | **Tampering** | teleporting coordinates, 0,0, NaN | Zod ranges; **plausibility check** (implied speed > 300 m/s → flag/drop); server-side `receivedAt` |
 | **Repudiation** | "I never sent that" | every event has eventId, userId, receivedAt, gateway pod, Kafka offset; audit log for auth events |
 | **Information disclosure** | stalking via history | history API only for the owner; live view only for authenticated users; *(COULD)* visibility groups; 30-day retention; no locations in logs at INFO |
-| **Denial of service** | flooding events, huge payloads, connection floods | token bucket per user + per IP at the edge; `maxHttpBufferSize` 4 KB; connection limits per IP; payload schema `.strict()` |
+| **Denial of service** | flooding events, huge payloads, connection floods | Redis token buckets per user (`location:update`, `sharing:stop`); Redis-backed `@fastify/rate-limit` on `/auth/*` (per IP / per session) and `/api/locations/history` (per session); per-IP Redis token bucket on Socket.IO handshakes; `maxHttpBufferSize` 4 KB; payload schema `.strict()` |
 | **Elevation of privilege** | reaching admin endpoints | no admin surface in the app; Kafka/Redis/DB on a private network only |
 
 ## Web security baseline

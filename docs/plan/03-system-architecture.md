@@ -72,7 +72,7 @@ sequenceDiagram
 
   B->>G: location:update {eventId, lat, lng, ts} (ack cb)
   G->>G: session → userId · Zod validate
-  G->>R: SET dedupe:{eventId} NX EX 300 · token-bucket check
+  G->>R: SET loc:dedupe:{userId}:{eventId} pending NX EX 30 · token-bucket + plausibility check
   G->>K: produce(topic=location-updates, key=userId, headers{traceparent})
   K-->>G: ack (partition, offset)   [acks=all, idempotent producer]
   G-->>B: ack {ok, partition, offset}

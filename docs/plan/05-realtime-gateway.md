@@ -38,7 +38,7 @@ auth check (socket.data.user, session expiry)
 - The key is scoped per user (`{userId}:{eventId}`), so one user can never block or probe another user's ids.
 - The key is **released** whenever the update was *not* produced: on `RATE_LIMITED` and on `UNAVAILABLE`. Otherwise a retry of a rejected update (same `eventId`) would be acked as a duplicate and lost.
 - The key has two states. It is `pending` (30 s TTL) while the first attempt is still producing, and `done` (300 s TTL) once Kafka acknowledged it. A retry that finds `pending` gets `UNAVAILABLE` with `retryAfterMs`, not `duplicate`, because the first attempt may still fail. Only `done` is acked as a duplicate. If a pod dies mid-publish, `pending` expires after 30 s.
-- The plausibility check (implied speed between consecutive positions, see [06](06-auth-security.md)) is **not** in the gateway pipeline yet. It is a Phase 2 item and **lives in the gateway** (decided 2026-12-01): bad jumps are rejected before Kafka, so everything on the topic is already plausible. It compares against the user's previous position in Redis (`loc:last:<sub>`, see [07](07-data-storage.md)).
+- The plausibility check (implied speed between consecutive positions, see [06](06-auth-security.md)) **lives in the gateway pipeline** (implemented in Phase 2): bad jumps (`> 300 m/s`) are rejected before Kafka (`INVALID_PAYLOAD`, dedupe key released), so everything on the topic is already plausible. It compares against the user's previous accepted position in Redis (`loc:last:<sub>`, 60 s TTL, see [07](07-data-storage.md)).
 
 ## Fan-out design
 
@@ -61,7 +61,7 @@ Then each viewer gets only nearby users: about 1.7 M msgs/s at 100k users instea
 | Event | Handling |
 |---|---|
 | connect | session from cookie (Redis store) → reject `unauthorized` if absent · join `user:<sub>` + `authenticated` · send `session:ready` + `presence:snapshot` |
-| disconnect | if the socket was sharing: start a **5 s grace timer**; when it fires, check in Redis whether the user has any socket on any pod (`presence:sockets:<sub>` counter); if 0 → produce `presence.offline` |
+| disconnect | if the socket was sharing: start a **5 s grace timer**; when it fires, check in Redis whether the user has any live socket on any pod (`presence:sockets:<sub>` ZSET lease, 60 s TTL / 20 s heartbeat); if 0 → produce `presence.offline` |
 | server shutdown (SIGTERM) | stop accepting → `/readyz` 503 → emit `server:draining` → close sockets gradually over 10 s (avoids a reconnect stampede) → flush producer → leave consumer group |
 | session expiry | checked on each event + by a periodic sweep → `auth:expired` + disconnect |
 
