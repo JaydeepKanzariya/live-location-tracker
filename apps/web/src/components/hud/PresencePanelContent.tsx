@@ -654,6 +654,7 @@ export function PresencePanelContent({
       <div className="border-t pt-2.5" style={{ borderColor: 'var(--border)' }}>
         <button
           type="button"
+          data-testid="event-log-toggle"
           onClick={() => setEventLogOpen(!eventLogOpen)}
           aria-expanded={eventLogOpen}
           className="flex w-full cursor-pointer items-center justify-between text-left"
@@ -671,7 +672,10 @@ export function PresencePanelContent({
         </button>
 
         {eventLogOpen && (
-          <ul className="font-mono-tabular m-0 mt-2 flex max-h-[140px] list-none flex-col gap-1 overflow-y-auto p-0 text-[11px]">
+          <ul
+            data-testid="event-log-list"
+            className="font-mono-tabular m-0 mt-2 flex max-h-[140px] list-none flex-col gap-1 overflow-y-auto p-0 text-[11px]"
+          >
             {eventsLog.length === 0 ? (
               <li style={{ color: 'var(--text-muted)' }}>No events yet.</li>
             ) : (

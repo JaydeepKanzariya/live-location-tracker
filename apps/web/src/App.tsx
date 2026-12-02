@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { lazy, Suspense, useEffect } from 'react';
-import { useMe } from './api/auth.js';
+import { HttpStatusError, useMe } from './api/auth.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 import { LoginOverlay } from './components/auth/LoginOverlay.js';
 import { PreviewMap } from './components/map/PreviewMap.js';
@@ -25,7 +25,7 @@ const queryClient = new QueryClient({
 function SignalShell() {
   const theme = useUiStore((s) => s.theme);
   const sessionExpired = usePresenceStore((s) => s.sessionExpired);
-  const { data: user, isLoading, isError, refetch } = useMe();
+  const { data: user, isLoading, isError, error, refetch } = useMe();
 
   useEffect(() => {
     document.documentElement.dataset['theme'] = theme;
@@ -67,18 +67,23 @@ function SignalShell() {
   }
 
   if (isError) {
+    const isRateLimited = error instanceof HttpStatusError && error.status === 429;
     return (
       <main
         className="flex h-[100dvh] w-screen items-center justify-center p-4"
         style={{ backgroundColor: 'var(--bg)' }}
       >
-        <section className="signal-solid max-w-[380px] rounded-2xl p-6">
+        <section
+          className="signal-solid max-w-[380px] rounded-2xl p-6"
+          data-testid={isRateLimited ? 'auth-rate-limited-card' : 'gateway-unreachable-card'}
+        >
           <h1 className="m-0 text-[16px] font-semibold" style={{ color: 'var(--text)' }}>
-            Gateway unreachable
+            {isRateLimited ? 'Too many attempts' : 'Gateway unreachable'}
           </h1>
           <p className="mt-2 mb-0 text-[13px]" style={{ color: 'var(--text-muted)' }}>
-            Could not verify your session with the server. Check that the gateway is running and try
-            again.
+            {isRateLimited
+              ? 'Too many authentication checks from this network. Wait a moment and try again.'
+              : 'Could not verify your session with the server. Check that the gateway is running and try again.'}
           </p>
           <button
             type="button"

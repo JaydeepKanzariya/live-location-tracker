@@ -254,6 +254,11 @@ export function useGeolocationStream(params: {
 
   const startSimulator = useCallback(() => {
     if (!user) return;
+    // Capture last known self position BEFORE stopWatchers/setSharing so switching from
+    // real GPS starts right where the user already is (never tripping the 300 m/s check).
+    const pState = usePresenceStore.getState();
+    const lastSelf = pState.selfLocal ?? pState.peers[user.sub]?.entry ?? null;
+
     stopWatchers();
     setShowPromptExplainer(false);
     useUiStore.getState().setSimulatorActive(true);
@@ -261,7 +266,9 @@ export function useGeolocationStream(params: {
     cameraRef.current.setFollowing(true);
     schedulerRef.current?.start();
 
-    const sim = createLoopSimulator();
+    const sim = createLoopSimulator(
+      lastSelf ? { startLat: lastSelf.lat, startLng: lastSelf.lng } : undefined,
+    );
     applyLocalFix(sim.nextFix(Date.now()));
     const intervalMs = Math.max(usePresenceStore.getState().settings.sendIntervalMs, 1_500);
     simTimerRef.current = setInterval(() => {
