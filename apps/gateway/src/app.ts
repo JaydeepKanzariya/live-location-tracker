@@ -41,6 +41,7 @@ export interface GatewayDeps {
   sweepIntervalMs?: number;
   flushIntervalMs?: number;
   disconnectGraceMs?: number;
+  socketHeartbeatIntervalMs?: number;
   /** How long `stop()` spreads socket disconnects over. Default 10 s (plan 05); tests use 0. */
   drainMs?: number;
 }
@@ -147,6 +148,9 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     handleLocationUpdate,
     publishPresenceOffline,
     disconnectGraceMs: deps.disconnectGraceMs ?? config.LOCATION_DISCONNECT_GRACE_MS,
+    ...(deps.socketHeartbeatIntervalMs !== undefined
+      ? { socketHeartbeatIntervalMs: deps.socketHeartbeatIntervalMs }
+      : {}),
     sweepIntervalMs: deps.sweepIntervalMs ?? 5_000,
   });
 

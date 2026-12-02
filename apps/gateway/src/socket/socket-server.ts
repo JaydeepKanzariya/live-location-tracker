@@ -21,6 +21,8 @@ import type { SessionStore } from '../session/session-store.js';
 export interface SocketData {
   user: SessionUser;
   sessionId: string;
+  /** True only once `presence.registerSocket` has succeeded for this socket. */
+  presenceRegistered?: boolean;
 }
 
 export type GatewayServer = Server<ClientToServerEvents, ServerToClientEvents, object, SocketData>;
@@ -45,6 +47,8 @@ export interface SocketServerDeps {
   ) => Promise<void>;
   /** Grace window (ms) after disconnect before checking `presence:sockets:<sub>` == 0 (plan: 5 s). */
   disconnectGraceMs?: number;
+  /** How often connected sockets refresh their lease in `presence:sockets:<sub>` (default 20 s). */
+  socketHeartbeatIntervalMs?: number;
   /** How often connected sockets are re-checked for an expired session. */
   sweepIntervalMs: number;
   now?: () => number;
@@ -60,6 +64,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
   const presence = deps.presence ?? new InMemoryGatewayPresenceStore();
   const publishOffline = deps.publishPresenceOffline ?? (async () => {});
   const disconnectGraceMs = deps.disconnectGraceMs ?? 5_000;
+  const socketHeartbeatIntervalMs = deps.socketHeartbeatIntervalMs ?? 20_000;
   const now = deps.now ?? Date.now;
   const graceTimers = new Set<NodeJS.Timeout>();
   let stopped = false;
@@ -102,15 +107,22 @@ export function attachSocketServer(deps: SocketServerDeps): {
   io.on('connection', (socket) => {
     const { user, sessionId } = socket.data;
     let isSharing = false;
-    // Prevent disconnect vs connect race: await increment before registering disconnect handler?
-    // Even simpler: chain increment -> decrement per socket so decrement never runs before increment!
-    const incrPromise = presence.incrementSockets(user.sub).catch((err: unknown) => {
-      logger.warn(
-        { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
-        'could not increment presence socket counter',
-      );
-      return 0;
-    });
+    socket.data.presenceRegistered = false;
+
+    // Register this specific socketId in `presence:sockets:<sub>` with a short lease TTL.
+    // On disconnect, `unregisterSocket` runs ONLY if registration actually succeeded, so a
+    // failed connect write never steals another live socket's count.
+    const registerPromise = presence
+      .registerSocket(user.sub, socket.id, now())
+      .then(() => {
+        socket.data.presenceRegistered = true;
+      })
+      .catch((err: unknown) => {
+        logger.warn(
+          { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
+          'could not register presence socket',
+        );
+      });
 
     void socket.join([AUTHENTICATED_ROOM, `user:${user.sub}`, `sid:${store.roomId(sessionId)}`]);
     logger.info({ user: hashUserId(user.sub) }, 'socket connected');
@@ -170,43 +182,47 @@ export function attachSocketServer(deps: SocketServerDeps): {
       isSharing = false;
       logger.debug({ user: hashUserId(user.sub), wasSharing }, 'socket disconnected');
 
-      void incrPromise.finally(() => {
-        void presence
-          .decrementSockets(user.sub)
-          .catch((err: unknown) => {
-            logger.warn(
-              { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
-              'could not decrement presence socket counter',
-            );
-            return 0;
-          })
-          .then(() => {
-            if (!wasSharing || stopped) return;
-            // Plan 05 / test 7: wait `disconnectGraceMs` (5 s); if the user reloaded or still has
-            // another tab open on any gateway pod, `presence:sockets:<sub>` > 0 so no offline fires.
-            const timer = setTimeout(() => {
-              graceTimers.delete(timer);
-              if (stopped) return;
-              void (async () => {
-                try {
-                  const remaining = await presence.getSocketCount(user.sub);
-                  if (remaining === 0) {
-                    await publishOffline(user.sub, 'disconnected');
-                  }
-                } catch (err) {
-                  logger.error(
-                    {
-                      user: hashUserId(user.sub),
-                      err: err instanceof Error ? err.message : String(err),
-                    },
-                    'disconnect grace check failed',
-                  );
+      void registerPromise.finally(() => {
+        const unregisterPromise = socket.data.presenceRegistered
+          ? presence.unregisterSocket(user.sub, socket.id, now()).catch((err: unknown) => {
+              logger.warn(
+                {
+                  user: hashUserId(user.sub),
+                  err: err instanceof Error ? err.message : String(err),
+                },
+                'could not unregister presence socket',
+              );
+              return 0;
+            })
+          : Promise.resolve(0);
+
+        void unregisterPromise.then(() => {
+          if (!wasSharing || stopped) return;
+          // Plan 05 / test 7: wait `disconnectGraceMs` (5 s); if the user reloaded or still has
+          // another tab open on any gateway pod, `presence:sockets:<sub>` > 0 so no offline fires.
+          const timer = setTimeout(() => {
+            graceTimers.delete(timer);
+            if (stopped) return;
+            void (async () => {
+              try {
+                const remaining = await presence.getSocketCount(user.sub, now());
+                if (remaining === 0) {
+                  await publishOffline(user.sub, 'disconnected');
                 }
-              })();
-            }, disconnectGraceMs);
-            timer.unref();
-            graceTimers.add(timer);
-          });
+              } catch (err) {
+                logger.error(
+                  {
+                    user: hashUserId(user.sub),
+                    err: err instanceof Error ? err.message : String(err),
+                  },
+                  'disconnect grace check failed',
+                );
+              }
+            })();
+          }, disconnectGraceMs);
+          timer.unref();
+          graceTimers.add(timer);
+        });
       });
     });
   });
@@ -237,6 +253,37 @@ export function attachSocketServer(deps: SocketServerDeps): {
   }, deps.sweepIntervalMs);
   sweep.unref();
 
+  // Refresh live socket leases in `presence:sockets:<sub>` so long-lived tabs never expire out
+  // of Redis while connected, and crashed pods' dead socket IDs expire within ~60 s.
+  let heartbeating = false;
+  const socketHeartbeat = setInterval(() => {
+    if (heartbeating || stopped) return;
+    heartbeating = true;
+    void (async () => {
+      try {
+        const ts = now();
+        for (const socket of io.sockets.sockets.values()) {
+          if (!socket.connected) continue;
+          try {
+            await presence.registerSocket(socket.data.user.sub, socket.id, ts);
+            socket.data.presenceRegistered = true;
+          } catch (err) {
+            logger.warn(
+              {
+                user: hashUserId(socket.data.user.sub),
+                err: err instanceof Error ? err.message : String(err),
+              },
+              'could not refresh presence socket lease',
+            );
+          }
+        }
+      } finally {
+        heartbeating = false;
+      }
+    })();
+  }, socketHeartbeatIntervalMs);
+  socketHeartbeat.unref();
+
   return {
     io,
     endSession: (roomId) => {
@@ -247,6 +294,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
     stop: () => {
       stopped = true;
       clearInterval(sweep);
+      clearInterval(socketHeartbeat);
       for (const timer of graceTimers) clearTimeout(timer);
       graceTimers.clear();
     },

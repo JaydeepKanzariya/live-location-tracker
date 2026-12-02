@@ -5,25 +5,57 @@ const PRESENCE_LAST_SEEN_KEY = 'presence:lastseen';
 const PRESENCE_USER_PREFIX = 'presence:user:';
 const PRESENCE_SOCKETS_PREFIX = 'presence:sockets:';
 
-// Decrement socket counter atomically and clamp at 0 (deleting the key when no sockets remain).
-const DECR_SOCKETS_SCRIPT = `
-local current = tonumber(redis.call('GET', KEYS[1]) or '0')
-if current <= 1 then
+/** Default per-socket lease TTL (60 s), refreshed by the gateway heartbeat while connected. */
+export const DEFAULT_SOCKETS_TTL_MS = 60_000;
+
+// Atomically prune expired socket IDs, add/refresh this socketId's expiry score, and set key TTL.
+const REGISTER_SOCKET_SCRIPT = `
+local socketId = ARGV[1]
+local nowMs = tonumber(ARGV[2])
+local expiresAt = tonumber(ARGV[3])
+local ttlSec = tonumber(ARGV[4])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowMs)
+redis.call('ZADD', KEYS[1], expiresAt, socketId)
+redis.call('EXPIRE', KEYS[1], ttlSec)
+return redis.call('ZCARD', KEYS[1])
+`;
+
+// Atomically remove only this socketId, prune expired entries, delete key if empty, and return count.
+const UNREGISTER_SOCKET_SCRIPT = `
+local socketId = ARGV[1]
+local nowMs = tonumber(ARGV[2])
+local ttlSec = tonumber(ARGV[3])
+redis.call('ZREM', KEYS[1], socketId)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowMs)
+local count = redis.call('ZCARD', KEYS[1])
+if count == 0 then
   redis.call('DEL', KEYS[1])
-  return 0
+else
+  redis.call('EXPIRE', KEYS[1], ttlSec)
 end
-local nextVal = current - 1
-redis.call('SET', KEYS[1], tostring(nextVal), 'EX', tonumber(ARGV[1]))
-return nextVal
+return count
+`;
+
+// Atomically prune expired socket IDs and return active count.
+const COUNT_SOCKETS_SCRIPT = `
+local nowMs = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowMs)
+local count = redis.call('ZCARD', KEYS[1])
+if count == 0 then
+  redis.call('DEL', KEYS[1])
+end
+return count
 `;
 
 export interface GatewayPresenceStore {
   /** Reads all non-stale live users across the cluster for `presence:snapshot` on connect. */
   getSnapshot(nowMs: number, staleAfterMs: number): Promise<PresenceEntry[]>;
-  /** Tracks how many open sockets a user currently holds across all gateway pods. */
-  incrementSockets(userId: string): Promise<number>;
-  decrementSockets(userId: string): Promise<number>;
-  getSocketCount(userId: string): Promise<number>;
+  /** Registers or refreshes a live socket member in `presence:sockets:<sub>` with expiry. */
+  registerSocket(userId: string, socketId: string, nowMs?: number): Promise<number>;
+  /** Removes a specific socket member from `presence:sockets:<sub>` and returns active count. */
+  unregisterSocket(userId: string, socketId: string, nowMs?: number): Promise<number>;
+  /** Prunes expired socket members and returns the active socket count across all pods. */
+  getSocketCount(userId: string, nowMs?: number): Promise<number>;
 }
 
 function parseNullableNumber(raw: string | undefined): number | null {
@@ -56,7 +88,7 @@ function hashToPresenceEntry(hash: Record<string, string>): PresenceEntry | null
 export class RedisGatewayPresenceStore implements GatewayPresenceStore {
   constructor(
     private readonly redis: Redis,
-    private readonly socketsTtlSec = 3_600,
+    private readonly socketsTtlMs = DEFAULT_SOCKETS_TTL_MS,
   ) {}
 
   async getSnapshot(nowMs: number, staleAfterMs: number): Promise<PresenceEntry[]> {
@@ -82,35 +114,60 @@ export class RedisGatewayPresenceStore implements GatewayPresenceStore {
     return entries;
   }
 
-  async incrementSockets(userId: string): Promise<number> {
+  async registerSocket(userId: string, socketId: string, nowMs = Date.now()): Promise<number> {
     const key = `${PRESENCE_SOCKETS_PREFIX}${userId}`;
-    const res = await this.redis.multi().incr(key).expire(key, this.socketsTtlSec).exec();
-    const count = res?.[0]?.[1];
-    return typeof count === 'number' ? count : 1;
-  }
-
-  async decrementSockets(userId: string): Promise<number> {
-    const key = `${PRESENCE_SOCKETS_PREFIX}${userId}`;
-    const remaining = (await this.redis.eval(
-      DECR_SOCKETS_SCRIPT,
+    const ttlSec = Math.max(1, Math.ceil(this.socketsTtlMs / 1_000));
+    const count = (await this.redis.eval(
+      REGISTER_SOCKET_SCRIPT,
       1,
       key,
-      String(this.socketsTtlSec),
+      socketId,
+      String(nowMs),
+      String(nowMs + this.socketsTtlMs),
+      String(ttlSec),
+    )) as number;
+    return count;
+  }
+
+  async unregisterSocket(userId: string, socketId: string, nowMs = Date.now()): Promise<number> {
+    const key = `${PRESENCE_SOCKETS_PREFIX}${userId}`;
+    const ttlSec = Math.max(1, Math.ceil(this.socketsTtlMs / 1_000));
+    const remaining = (await this.redis.eval(
+      UNREGISTER_SOCKET_SCRIPT,
+      1,
+      key,
+      socketId,
+      String(nowMs),
+      String(ttlSec),
     )) as number;
     return remaining;
   }
 
-  async getSocketCount(userId: string): Promise<number> {
-    const raw = await this.redis.get(`${PRESENCE_SOCKETS_PREFIX}${userId}`);
-    if (!raw) return 0;
-    const n = Number(raw);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  async getSocketCount(userId: string, nowMs = Date.now()): Promise<number> {
+    const key = `${PRESENCE_SOCKETS_PREFIX}${userId}`;
+    const count = (await this.redis.eval(COUNT_SOCKETS_SCRIPT, 1, key, String(nowMs))) as number;
+    return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
   }
 }
 
 export class InMemoryGatewayPresenceStore implements GatewayPresenceStore {
   readonly snapshotEntries = new Map<string, PresenceEntry>();
-  private readonly socketCounts = new Map<string, number>();
+  private readonly socketsByUser = new Map<string, Map<string, number>>();
+
+  constructor(private readonly socketsTtlMs = DEFAULT_SOCKETS_TTL_MS) {}
+
+  private prune(userId: string, nowMs: number): Map<string, number> | undefined {
+    const members = this.socketsByUser.get(userId);
+    if (!members) return undefined;
+    for (const [sid, expiresAt] of members) {
+      if (expiresAt <= nowMs) members.delete(sid);
+    }
+    if (members.size === 0) {
+      this.socketsByUser.delete(userId);
+      return undefined;
+    }
+    return members;
+  }
 
   async getSnapshot(nowMs: number, staleAfterMs: number): Promise<PresenceEntry[]> {
     const out: PresenceEntry[] = [];
@@ -122,20 +179,25 @@ export class InMemoryGatewayPresenceStore implements GatewayPresenceStore {
     return out;
   }
 
-  async incrementSockets(userId: string): Promise<number> {
-    const next = (this.socketCounts.get(userId) ?? 0) + 1;
-    this.socketCounts.set(userId, next);
-    return next;
+  async registerSocket(userId: string, socketId: string, nowMs = Date.now()): Promise<number> {
+    const members = this.prune(userId, nowMs) ?? new Map<string, number>();
+    members.set(socketId, nowMs + this.socketsTtlMs);
+    this.socketsByUser.set(userId, members);
+    return members.size;
   }
 
-  async decrementSockets(userId: string): Promise<number> {
-    const next = Math.max(0, (this.socketCounts.get(userId) ?? 0) - 1);
-    if (next === 0) this.socketCounts.delete(userId);
-    else this.socketCounts.set(userId, next);
-    return next;
+  async unregisterSocket(userId: string, socketId: string, nowMs = Date.now()): Promise<number> {
+    const members = this.prune(userId, nowMs);
+    if (!members) return 0;
+    members.delete(socketId);
+    if (members.size === 0) {
+      this.socketsByUser.delete(userId);
+      return 0;
+    }
+    return members.size;
   }
 
-  async getSocketCount(userId: string): Promise<number> {
-    return this.socketCounts.get(userId) ?? 0;
+  async getSocketCount(userId: string, nowMs = Date.now()): Promise<number> {
+    return this.prune(userId, nowMs)?.size ?? 0;
   }
 }
