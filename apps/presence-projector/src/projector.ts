@@ -109,14 +109,17 @@ export class PresenceProjector {
 
     let paused = false;
     let attempt = 0;
+    let nextIndex = 0;
     const baseBackoffMs = this.options.baseBackoffMs ?? 200;
     const maxBackoffMs = this.options.maxBackoffMs ?? 10_000;
     const sleep = this.options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
 
     while (!this.stopped) {
       try {
-        for (const msg of batch.messages) {
-          await this.processMessage(msg);
+        // Resume from `nextIndex` on retry so previously processed/DLQ'd records are not duplicated.
+        for (; nextIndex < batch.messages.length; nextIndex += 1) {
+          const msg = batch.messages[nextIndex];
+          if (msg) await this.processMessage(msg);
         }
         if (paused) {
           batch.resume();

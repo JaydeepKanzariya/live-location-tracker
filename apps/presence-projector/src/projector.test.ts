@@ -323,4 +323,71 @@ describe('PresenceProjector (unit)', () => {
     await projector.stop();
   });
 
+  it('SINK RETRY RESUME: resumes from failed message index without duplicating earlier DLQ records', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const store = new InMemoryPresenceProjectionStore();
+    let failOnce = true;
+    const origUpsert = store.upsertLocation.bind(store);
+    vi.spyOn(store, 'upsertLocation').mockImplementation(async (entry, ttl) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('redis transient hiccup');
+      }
+      return origUpsert(entry, ttl);
+    });
+
+    const projector = new PresenceProjector({
+      bus,
+      store,
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      userTtlSec: 35,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => BASE_NOW,
+      baseBackoffMs: 1,
+      maxBackoffMs: 5,
+      sleep: async () => {},
+    });
+
+    const committed: string[] = [];
+    await projector.handleBatch({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages: [
+        {
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition: 0,
+          offset: '0',
+          key: 'bad',
+          value: '{not-json',
+          headers: {},
+          timestamp: String(BASE_NOW),
+        },
+        {
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition: 0,
+          offset: '1',
+          key: 'alice-sub',
+          value: JSON.stringify(locEvent({ receivedAt: BASE_NOW })),
+          headers: {},
+          timestamp: String(BASE_NOW),
+        },
+      ],
+      commitOffset: async (o) => {
+        committed.push(o);
+      },
+      pause: () => {},
+      resume: () => {},
+    });
+
+    // Poison message at index 0 was sent to DLQ only ONCE despite the sink retry on index 1.
+    expect(bus.getPublishedRecords(TOPIC_NAMES.LOCATION_UPDATES_DLQ)).toHaveLength(1);
+    expect(store.entries.has('alice-sub')).toBe(true);
+    expect(committed).toEqual(['1']);
+  });
 });
