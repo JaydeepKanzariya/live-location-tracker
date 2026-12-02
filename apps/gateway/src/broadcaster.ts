@@ -20,6 +20,8 @@ export interface BroadcasterOptions {
    * and can push it to its own sockets. A shared group would split the events between pods.
    */
   groupId: string;
+  /** DLQ topic for poison records (`KAFKA_DLQ_TOPIC`); defaults to the bus default when unset. */
+  dlqTopic?: string;
   /** Updates are collected for this long and sent as one `location:batch` (plan: 100-250 ms). */
   flushIntervalMs: number;
   /**
@@ -63,6 +65,8 @@ export class Broadcaster {
   /** Short-lived offline tombstones (`userId -> offlineAtMs`) so in-flight pre-offline
    *  `location-updates` from the other topic cannot resurrect a ghost marker on live maps. */
   private readonly offlineTombstones = new Map<string, number>();
+  /** Newest `receivedAt` seen per user so stale/late offline events cannot hide a live user. */
+  private readonly lastSeenAt = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private consumer: ConsumerHandle | undefined;
   /** How many records were skipped as too old (visible in tests and the stop() log). */
@@ -112,19 +116,25 @@ export class Broadcaster {
           this.skippedStale += 1;
           return;
         }
-        if (presenceEvent.type === 'presence.offline') {
-          this.pending.delete(presenceEvent.userId);
-          this.recordOfflineTombstone(presenceEvent.userId, presenceEvent.occurredAt, now);
+        if (presenceEvent.type === 'presence.offline' || presenceEvent.type === 'presence.stale') {
+          const eventTs =
+            presenceEvent.type === 'presence.offline'
+              ? presenceEvent.occurredAt
+              : presenceEvent.lastSeenAt;
+          const newestSeen = this.lastSeenAt.get(presenceEvent.userId);
+          // Ignore an offline/stale event older than the newest live update seen for this user.
+          if (newestSeen !== undefined && newestSeen > eventTs) {
+            this.skippedStale += 1;
+            return;
+          }
+          const buffered = this.pending.get(presenceEvent.userId);
+          if (buffered && buffered.receivedAt <= eventTs) {
+            this.pending.delete(presenceEvent.userId);
+          }
+          this.recordOfflineTombstone(presenceEvent.userId, eventTs, now);
           this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
             userId: presenceEvent.userId,
-            reason: presenceEvent.reason,
-          });
-        } else if (presenceEvent.type === 'presence.stale') {
-          this.pending.delete(presenceEvent.userId);
-          this.recordOfflineTombstone(presenceEvent.userId, presenceEvent.lastSeenAt, now);
-          this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
-            userId: presenceEvent.userId,
-            reason: 'stale',
+            reason: presenceEvent.type === 'presence.offline' ? presenceEvent.reason : 'stale',
           });
         }
         return;
@@ -144,6 +154,16 @@ export class Broadcaster {
         // Strictly newer update after offline -> user resumed sharing.
         this.offlineTombstones.delete(event.userId);
       }
+      const prevSeen = this.lastSeenAt.get(event.userId);
+      if (prevSeen === undefined || event.receivedAt > prevSeen) {
+        this.lastSeenAt.set(event.userId, event.receivedAt);
+        if (this.lastSeenAt.size > 10_000) {
+          const ttlMs = Math.max(this.options.staleAfterMs * 2, 120_000);
+          for (const [uid, ts] of this.lastSeenAt) {
+            if (now - ts > ttlMs) this.lastSeenAt.delete(uid);
+          }
+        }
+      }
       const entry = toPresenceEntry(event, msg);
       const current = this.pending.get(entry.userId);
       // Partitions are per user, so order is normally kept; this guards against the odd retry.
@@ -162,6 +182,7 @@ export class Broadcaster {
           key: msg.key,
           rawValue: msg.value,
           errorMessage: err instanceof Error ? err.message : String(err),
+          ...(this.options.dlqTopic ? { dlqTopic: this.options.dlqTopic } : {}),
         })
         .catch((dlqErr: unknown) =>
           logger.error({ err: String(dlqErr) }, 'could not publish to DLQ'),
