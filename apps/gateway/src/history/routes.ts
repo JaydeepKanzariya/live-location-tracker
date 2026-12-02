@@ -4,10 +4,11 @@ import type { EventBus } from '@llt/kafka';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { sessionFromRequest } from '../auth/routes.js';
+import { sessionFromRequest, type RouteRateLimit } from '../auth/routes.js';
 import type { GatewayDatabase } from '../db/postgres.js';
 import { isAllowedOrigin } from '../http/origin.js';
 import type { PlausibilityStore } from '../location/plausibility.js';
+import type { GatewayPresenceStore } from '../presence/presence-reader.js';
 import type { SessionStore } from '../session/session-store.js';
 
 const MAX_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000; // 30-day retention horizon
@@ -61,18 +62,39 @@ export interface HistoryRoutesDeps {
   db: GatewayDatabase;
   bus: Pick<EventBus, 'publish'>;
   plausibility: PlausibilityStore;
+  presence: GatewayPresenceStore;
   lastLocationTopic: string;
   sessionCookieName: string;
   allowedOrigins: Set<string>;
+  rateLimit?: RouteRateLimit;
   logger: Logger;
   now?: () => number;
 }
 
 export function registerHistoryRoutes(app: FastifyInstance, deps: HistoryRoutesDeps): void {
   const now = deps.now ?? Date.now;
+  const historyRateLimitConfig = deps.rateLimit
+    ? {
+        config: {
+          rateLimit: {
+            max: deps.rateLimit.max,
+            timeWindow: deps.rateLimit.timeWindow,
+            keyGenerator: (req: FastifyRequest) => {
+              const sid = req.cookies[deps.sessionCookieName];
+              return sid
+                ? `rl:http:history:sid:${deps.store.roomId(sid)}`
+                : `rl:http:history:ip:${req.ip}`;
+            },
+          },
+        },
+      }
+    : {};
 
   // Owner-only GeoJSON LineString of the signed-in user's stored history trail.
-  app.get('/api/locations/history', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.get(
+    '/api/locations/history',
+    historyRateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
     const session = await sessionFromRequest(request, deps.store, deps.sessionCookieName);
     if (!session) return reply.code(401).send({ error: 'unauthenticated' });
 
@@ -143,10 +165,14 @@ export function registerHistoryRoutes(app: FastifyInstance, deps: HistoryRoutesD
       );
       return reply.code(503).send({ error: 'history_unavailable' });
     }
-  });
+    },
+  );
 
   // Right-to-erasure (docs/plan/06-auth-security.md): owner-only + Origin check (CSRF).
-  app.delete('/api/locations/history', async (request: FastifyRequest, reply: FastifyReply) => {
+  app.delete(
+    '/api/locations/history',
+    historyRateLimitConfig,
+    async (request: FastifyRequest, reply: FastifyReply) => {
     if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
       return reply.code(403).send({ error: 'forbidden_origin' });
     }
@@ -155,8 +181,18 @@ export function registerHistoryRoutes(app: FastifyInstance, deps: HistoryRoutesD
 
     const userId = session.record.user.sub;
     try {
-      const deletedRows = await deps.db.deleteUserHistory(userId, new Date(now()));
+      // No timestamp is passed: `erased_at` is stamped by the DB clock inside the erase transaction.
+      const { deletedRows, erasedAt } = await deps.db.deleteUserHistory(userId);
       await deps.plausibility.clearLast(userId).catch(() => undefined);
+      // Clear live presence and write the offline tombstone at the erase time, so a lagging
+      // pre-erase `location-updates` record cannot be re-added to Redis or re-published to the
+      // compacted topic by the projector (its UPSERT guard drops `receivedAt <= erasedAt`).
+      await deps.presence.clearPresence(userId, erasedAt.getTime()).catch((err: unknown) =>
+        deps.logger.warn(
+          { user: hashUserId(userId), err: err instanceof Error ? err.message : String(err) },
+          'could not clear live presence during erasure',
+        ),
+      );
       // Tombstone on the compacted `user-last-location` topic removes retained state in Kafka too.
       await deps.bus
         .publish({
@@ -183,5 +219,6 @@ export function registerHistoryRoutes(app: FastifyInstance, deps: HistoryRoutesD
       );
       return reply.code(503).send({ error: 'history_unavailable' });
     }
-  });
+    },
+  );
 }

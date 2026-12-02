@@ -55,7 +55,7 @@ describe('gateway Postgres integration (users upsert + history API + erasure mar
     await pgContainer?.stop();
   });
 
-  it('upserts users in background, enforces RFC 7946 GeoJSON (null for <2 pts), and sets erased_at on DELETE', async () => {
+  it('[F10] upserts users in background, enforces RFC 7946 GeoJSON (null for <2 pts), and sets erased_at on DELETE', async () => {
     const [aliceCookie, bobCookie] = await Promise.all([
       env.login(pod, 'alice'),
       env.login(pod, 'bob'),
@@ -118,6 +118,7 @@ describe('gateway Postgres integration (users upsert + history API + erasure mar
     expect(rangeJson.properties.count).toBe(1);
 
     // Right-to-erasure deletes ONLY Alice's rows and sets `users.erased_at`
+    const dbNowBefore = (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now.getTime();
     const delRes = await fetch(`${pod.baseUrl}/api/locations/history`, {
       method: 'DELETE',
       headers: { cookie: aliceCookie, origin: ORIGIN },
@@ -125,11 +126,18 @@ describe('gateway Postgres integration (users upsert + history API + erasure mar
     expect(delRes.status).toBe(200);
     expect(await delRes.json()).toEqual({ ok: true, deletedRows: 2 });
 
+    // [A1] `erased_at` comes from the DB clock: it falls inside the window bracketed by two
+    // `SELECT now()` reads taken around the DELETE (a pod `new Date()` could not be compared this way
+    // if the pod clock were skewed), and the repository takes no caller timestamp at all.
     const erasedRow = await pool.query<{ erased_at: Date | null }>(
       'SELECT erased_at FROM users WHERE id = $1',
       ['alice-sub'],
     );
-    expect(erasedRow.rows[0]?.erased_at).toBeInstanceOf(Date);
+    const erasedAtMs = erasedRow.rows[0]!.erased_at!.getTime();
+    const dbNowAfter = (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now.getTime();
+    expect(erasedAtMs).toBeGreaterThanOrEqual(dbNowBefore);
+    expect(erasedAtMs).toBeLessThanOrEqual(dbNowAfter);
+    expect(PostgresGatewayDatabase.prototype.deleteUserHistory.length).toBe(1);
 
     // 0 points -> geometry: null, count: 0
     const aliceAfter = await fetch(`${pod.baseUrl}/api/locations/history?window=30m`, {

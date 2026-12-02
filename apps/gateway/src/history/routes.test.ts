@@ -3,9 +3,10 @@ import { InMemoryEventBus } from '@llt/kafka';
 import { createLogger } from '@llt/observability';
 import fastifyCookie from '@fastify/cookie';
 import Fastify from 'fastify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { GatewayDatabase, HistoryPoint } from '../db/postgres.js';
 import { InMemoryPlausibilityStore } from '../location/plausibility.js';
+import { InMemoryGatewayPresenceStore } from '../presence/presence-reader.js';
 import type { PendingLogin, SessionRecord, SessionStore } from '../session/session-store.js';
 import { registerHistoryRoutes } from './routes.js';
 
@@ -64,16 +65,18 @@ describe('history routes (unit)', { timeout: 15_000 }, () => {
               { lng: 72.572, lat: 23.023, recordedAt: new Date(NOW - 30_000) },
             ]
           : [],
-      deleteUserHistory: async () => 2,
+      deleteUserHistory: async () => ({ deletedRows: 2, erasedAt: new Date(NOW + 5) }),
       close: async () => {},
       ...dbOverrides,
     };
+    const presence = new InMemoryGatewayPresenceStore();
 
     registerHistoryRoutes(app, {
       store,
       db,
       bus,
       plausibility,
+      presence,
       lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
       sessionCookieName: 'sid',
       allowedOrigins: new Set([ORIGIN]),
@@ -81,7 +84,7 @@ describe('history routes (unit)', { timeout: 15_000 }, () => {
       now: () => NOW,
     });
 
-    return { app, aliceSid, bus, plausibility };
+    return { app, aliceSid, bus, plausibility, presence };
   }
 
   it('rejects unauthenticated GET and DELETE with 401', async () => {
@@ -199,6 +202,38 @@ describe('history routes (unit)', { timeout: 15_000 }, () => {
     expect(tombstones).toHaveLength(1);
     expect(tombstones[0]?.key).toBe('alice-sub');
     expect(tombstones[0]?.value).toBeNull();
+  });
+
+  it('[A1] DELETE never passes a pod-clock timestamp, so erased_at always comes from the DB clock', async () => {
+    const deleteUserHistory = vi.fn(async (..._args: unknown[]) => ({
+      deletedRows: 2,
+      erasedAt: new Date(NOW + 5),
+    }));
+    const { app, aliceSid } = await buildTestApp({
+      deleteUserHistory: deleteUserHistory as unknown as GatewayDatabase['deleteUserHistory'],
+    });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/locations/history',
+      cookies: { sid: aliceSid },
+      headers: { origin: ORIGIN },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(deleteUserHistory).toHaveBeenCalledTimes(1);
+    expect(deleteUserHistory.mock.calls[0]).toEqual(['alice-sub']);
+  });
+
+  it('[A3] DELETE clears live presence and writes the offline tombstone at the DB erase time', async () => {
+    const { app, aliceSid, presence } = await buildTestApp();
+    const clearSpy = vi.spyOn(presence, 'clearPresence');
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/api/locations/history',
+      cookies: { sid: aliceSid },
+      headers: { origin: ORIGIN },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(clearSpy).toHaveBeenCalledWith('alice-sub', NOW + 5);
   });
 
   it('returns 503 cleanly when Postgres is down', async () => {

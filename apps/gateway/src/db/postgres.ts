@@ -31,10 +31,17 @@ export interface HistoryPoint {
   recordedAt: Date;
 }
 
+export interface EraseResult {
+  deletedRows: number;
+  /** The erase cutoff, stamped by the PostgreSQL clock (`now()`). */
+  erasedAt: Date;
+}
+
 export interface GatewayDatabase {
   upsertUser(input: UpsertUserInput): Promise<void>;
   getUserHistory(input: HistoryQueryInput): Promise<HistoryPoint[]>;
-  deleteUserHistory(userId: string, erasedAt?: Date): Promise<number>;
+  /** Deletes the user's history and stamps `users.erased_at` with the DB clock (no caller timestamp). */
+  deleteUserHistory(userId: string): Promise<EraseResult>;
   close(): Promise<void>;
 }
 
@@ -94,27 +101,27 @@ export class PostgresGatewayDatabase implements GatewayDatabase {
     }));
   }
 
-  async deleteUserHistory(userId: string, erasedAt?: Date): Promise<number> {
+  async deleteUserHistory(userId: string): Promise<EraseResult> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      // Record `erased_at` using the PostgreSQL clock (`now()`) so gateway pod clock skew cannot
-      // reject legitimate later updates; `ON CONFLICT DO UPDATE` acquires a FOR UPDATE row lock
-      // on `users(id)` that serializes with `history-writer`'s `SELECT ... FOR SHARE`.
-      await client.query(
+      // `erased_at` is ALWAYS stamped by PostgreSQL `now()`, never by a gateway pod clock, so it is
+      // one consistent cutoff for every pod. `ON CONFLICT DO UPDATE` takes a row lock on
+      // `users(id)` that serializes with `history-writer`'s `SELECT ... FOR SHARE`.
+      const marker = await client.query<{ erased_at: Date }>(
         `INSERT INTO users (id, issuer, display_name, erased_at)
-         VALUES ($1, 'unknown', $1, COALESCE($2::timestamptz, now()))
+         VALUES ($1, 'unknown', $1, now())
          ON CONFLICT (id) DO UPDATE SET
-           erased_at = GREATEST(
-             COALESCE(users.erased_at, COALESCE($2::timestamptz, now())),
-             COALESCE($2::timestamptz, now())
-           )`,
-        [userId, erasedAt ?? null],
+           erased_at = GREATEST(COALESCE(users.erased_at, now()), now())
+         RETURNING erased_at`,
+        [userId],
       );
       const hist = await client.query('DELETE FROM location_history WHERE user_id = $1', [userId]);
       await client.query('DELETE FROM user_last_location WHERE user_id = $1', [userId]);
       await client.query('COMMIT');
-      return hist.rowCount ?? 0;
+      const erasedAt = marker.rows[0]?.erased_at;
+      if (!erasedAt) throw new Error('erasure marker was not returned by Postgres');
+      return { deletedRows: hist.rowCount ?? 0, erasedAt };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;
@@ -134,8 +141,8 @@ export class NoopGatewayDatabase implements GatewayDatabase {
   async getUserHistory(): Promise<HistoryPoint[]> {
     return [];
   }
-  async deleteUserHistory(): Promise<number> {
-    return 0;
+  async deleteUserHistory(): Promise<EraseResult> {
+    return { deletedRows: 0, erasedAt: new Date() };
   }
   async close(): Promise<void> {}
 }
