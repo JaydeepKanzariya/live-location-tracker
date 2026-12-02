@@ -28,6 +28,30 @@ function locEvent(overrides: Partial<LocationUpdatedEvent> = {}): LocationUpdate
 }
 
 describe('PresenceProjector (unit)', () => {
+  it('[B1] sends poison records to the configured dlqTopic, not the hard-coded default', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const projector = new PresenceProjector({
+      bus,
+      store: new InMemoryPresenceProjectionStore(),
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      dlqTopic: 'custom.dlq',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      userTtlSec: 35,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      now: () => BASE_NOW,
+    });
+    await projector.start();
+    await bus.publish({ topic: TOPIC_NAMES.LOCATION_UPDATES, key: 'x', value: '{not json' });
+    expect(bus.getPublishedRecords('custom.dlq')).toHaveLength(1);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.LOCATION_UPDATES_DLQ)).toHaveLength(0);
+    await projector.stop();
+  });
+
   it('updates presence, publishes compacted user-last-location, and commits offsets after write', async () => {
     const bus = new InMemoryEventBus(1);
     await bus.connect();
