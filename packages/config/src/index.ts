@@ -155,10 +155,29 @@ function guardRedisInProduction(
   }
 }
 
+const trustProxyFromEnv = z.preprocess((v): boolean | number | string[] => {
+  if (typeof v === 'boolean' || typeof v === 'number') return v;
+  if (Array.isArray(v)) return v.map((s) => String(s).trim()).filter(Boolean);
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'false') return false;
+    if (trimmed.toLowerCase() === 'true') return true;
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    return trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return false;
+}, z.union([z.boolean(), z.number().int().nonnegative(), z.array(z.string().min(1)).min(1)]));
+
 const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   APP_BASE_URL: z.url().default('http://localhost:3000'),
   CORS_ALLOWED_ORIGINS: csvList.default(['http://localhost:5173', 'http://localhost:3000']),
+  // Set behind a reverse proxy (Caddy/nginx) as `true`, hop count (`1`), or trusted IP/CIDR list.
+  // Leave `false` when clients connect directly, otherwise `X-Forwarded-For` can be spoofed.
+  TRUST_PROXY: trustProxyFromEnv.default(false),
   // Left unset => 'gateway-1' in development, the machine's hostname in production. Each pod
   // needs its own id: it names the pod's broadcaster consumer group, and two pods sharing one
   // group would split the location events between them instead of each seeing all of them.
@@ -179,6 +198,11 @@ const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend
   OIDC_ALLOW_INSECURE: booleanFromEnv.optional(),
   REDIS_URL: z.string().min(1).default(DEV_DEFAULTS.REDIS_URL),
   DATABASE_URL: z.string().min(1).default(DEV_DEFAULTS.DATABASE_URL),
+  LOCATION_SEND_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULT_TIMINGS.sendIntervalMs),
   LOCATION_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.minIntervalMs),
   LOCATION_HEARTBEAT_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.heartbeatMs),
   LOCATION_STALE_FADE_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.staleFadeMs),
@@ -200,6 +224,15 @@ const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend
   LOCATION_LAST_TTL_SEC: z.coerce.number().int().positive().default(60),
   // Grace window (ms) after socket disconnect before checking `presence:sockets:<sub>` == 0.
   LOCATION_DISCONNECT_GRACE_MS: z.coerce.number().int().nonnegative().default(5_000),
+  // HTTP / socket rate limits (Redis-backed so they hold across pods). `MAX` requests per `WINDOW_MS`.
+  // `/auth/*` is limited per client IP (anonymous) or per user (signed in); history is per user;
+  // Socket.IO handshakes are limited per client IP.
+  RATE_LIMIT_AUTH_MAX: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_AUTH_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  RATE_LIMIT_HISTORY_MAX: z.coerce.number().int().positive().default(30),
+  RATE_LIMIT_HISTORY_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+  RATE_LIMIT_SOCKET_HANDSHAKE_MAX: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
 });
 
 export const GatewayEnvSchema = GatewayEnvObjectSchema.superRefine((cfg, ctx) => {
@@ -263,8 +296,28 @@ export const HistoryWriterEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
     DB_BATCH_MAX_SIZE: z.coerce.number().int().positive().max(5_000).default(500),
     HISTORY_MIN_DISTANCE_M: z.coerce.number().nonnegative().default(10),
     HISTORY_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
+    // Postgres pool timeouts. A hung query (half-open TCP, lock wait) never rejects without them,
+    // so the pause/backoff/heartbeat logic would never run. Defaults sit far above a normal
+    // 500-row batch write (tens of milliseconds): lock < statement < client query timeout.
+    DB_QUERY_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+    DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().positive().default(25_000),
+    DB_LOCK_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
   })
   .superRefine((cfg, ctx) => {
+    if (cfg.DB_STATEMENT_TIMEOUT_MS >= cfg.DB_QUERY_TIMEOUT_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DB_STATEMENT_TIMEOUT_MS'],
+        message: 'DB_STATEMENT_TIMEOUT_MS must be lower than DB_QUERY_TIMEOUT_MS',
+      });
+    }
+    if (cfg.DB_LOCK_TIMEOUT_MS >= cfg.DB_STATEMENT_TIMEOUT_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DB_LOCK_TIMEOUT_MS'],
+        message: 'DB_LOCK_TIMEOUT_MS must be lower than DB_STATEMENT_TIMEOUT_MS',
+      });
+    }
     guardDatabaseInProduction(cfg, ctx);
     guardKafkaInProduction(cfg, ctx);
   });

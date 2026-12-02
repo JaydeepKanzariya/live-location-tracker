@@ -199,4 +199,64 @@ describe('@llt/config', () => {
     expect(pp.LOCATION_STALE_SWEEP_MS).toBe(5_000);
     expect(pp.PRESENCE_USER_TTL_SEC).toBe(35);
   });
+
+  it('[A4] history-writer DB timeouts default well above a normal batch write and are configurable', () => {
+    const hw = loadConfig(HistoryWriterEnvSchema, {});
+    expect(hw.DB_QUERY_TIMEOUT_MS).toBe(30_000);
+    expect(hw.DB_STATEMENT_TIMEOUT_MS).toBe(25_000);
+    expect(hw.DB_LOCK_TIMEOUT_MS).toBe(10_000);
+
+    const tuned = loadConfig(HistoryWriterEnvSchema, {
+      DB_QUERY_TIMEOUT_MS: '60000',
+      DB_STATEMENT_TIMEOUT_MS: '50000',
+      DB_LOCK_TIMEOUT_MS: '5000',
+    });
+    expect(tuned.DB_QUERY_TIMEOUT_MS).toBe(60_000);
+    expect(tuned.DB_STATEMENT_TIMEOUT_MS).toBe(50_000);
+    expect(tuned.DB_LOCK_TIMEOUT_MS).toBe(5_000);
+
+    // The server-side statement timeout must fire before the client-side query timeout,
+    // and a lock wait must give up before the statement does.
+    expect(() =>
+      loadConfig(HistoryWriterEnvSchema, {
+        DB_QUERY_TIMEOUT_MS: '10000',
+        DB_STATEMENT_TIMEOUT_MS: '20000',
+      }),
+    ).toThrow(/DB_STATEMENT_TIMEOUT_MS/);
+    expect(() =>
+      loadConfig(HistoryWriterEnvSchema, {
+        DB_STATEMENT_TIMEOUT_MS: '5000',
+        DB_LOCK_TIMEOUT_MS: '8000',
+      }),
+    ).toThrow(/DB_LOCK_TIMEOUT_MS/);
+  });
+
+  it('[A8] gateway HTTP and socket rate limits have defaults and are configurable', () => {
+    const cfg = loadConfig(GatewayEnvSchema, {});
+    expect(cfg.RATE_LIMIT_AUTH_MAX).toBe(30);
+    expect(cfg.RATE_LIMIT_AUTH_WINDOW_MS).toBe(60_000);
+    expect(cfg.RATE_LIMIT_HISTORY_MAX).toBe(30);
+    expect(cfg.RATE_LIMIT_HISTORY_WINDOW_MS).toBe(60_000);
+    expect(cfg.RATE_LIMIT_SOCKET_HANDSHAKE_MAX).toBe(60);
+    expect(cfg.RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS).toBe(60_000);
+
+    const tuned = loadConfig(GatewayEnvSchema, {
+      RATE_LIMIT_AUTH_MAX: '3',
+      RATE_LIMIT_HISTORY_MAX: '5',
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: '7',
+    });
+    expect(tuned.RATE_LIMIT_AUTH_MAX).toBe(3);
+    expect(tuned.RATE_LIMIT_HISTORY_MAX).toBe(5);
+    expect(tuned.RATE_LIMIT_SOCKET_HANDSHAKE_MAX).toBe(7);
+  });
+
+  it('[TRUST_PROXY] defaults to false and accepts boolean, hop count, or CIDR/IP list', () => {
+    expect(loadConfig(GatewayEnvSchema, {}).TRUST_PROXY).toBe(false);
+    expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true);
+    expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
+    expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
+    expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: '127.0.0.1, 10.0.0.0/8' }).TRUST_PROXY).toEqual(
+      ['127.0.0.1', '10.0.0.0/8'],
+    );
+  });
 });
