@@ -6,13 +6,27 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "dev": "tsx watch src/index.ts",
-    "start": "node dist/index.js"
+    "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
+    "start": "node --env-file-if-exists=../../.env dist/index.js",
+    "migrate": "node --env-file-if-exists=../../.env dist/db/migrate.js",
+    "test": "vitest run --exclude \"**/*.integration.test.ts\"",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
     "@llt/config": "*",
     "@llt/contracts": "*",
     "@llt/kafka": "*",
-    "@llt/observability": "*"
+    "@llt/observability": "*",
+    "drizzle-orm": "^0.45.0",
+    "pg": "^8.16.0",
+    "pino": "^9.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^11.0.0",
+    "@types/pg": "^8.15.0",
+    "drizzle-kit": "^0.31.0",
+    "testcontainers": "^11.0.0",
+    "vitest": "^3.1.0"
   }
 }

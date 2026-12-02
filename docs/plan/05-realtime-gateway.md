@@ -38,7 +38,7 @@ auth check (socket.data.user, session expiry)
 - The key is scoped per user (`{userId}:{eventId}`), so one user can never block or probe another user's ids.
 - The key is **released** whenever the update was *not* produced: on `RATE_LIMITED` and on `UNAVAILABLE`. Otherwise a retry of a rejected update (same `eventId`) would be acked as a duplicate and lost.
 - The key has two states. It is `pending` (30 s TTL) while the first attempt is still producing, and `done` (300 s TTL) once Kafka acknowledged it. A retry that finds `pending` gets `UNAVAILABLE` with `retryAfterMs`, not `duplicate`, because the first attempt may still fail. Only `done` is acked as a duplicate. If a pod dies mid-publish, `pending` expires after 30 s.
-- The plausibility check (implied speed between consecutive positions, see [06](06-auth-security.md)) is **not** in the gateway pipeline yet. It is a Phase 2 item.
+- The plausibility check (implied speed between consecutive positions, see [06](06-auth-security.md)) is **not** in the gateway pipeline yet. It is a Phase 2 item and **lives in the gateway** (decided 2026-12-01): bad jumps are rejected before Kafka, so everything on the topic is already plausible. It compares against the user's previous position in Redis (`loc:last:<sub>`, see [07](07-data-storage.md)).
 
 ## Fan-out design
 

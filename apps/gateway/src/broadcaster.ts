@@ -1,5 +1,7 @@
 import {
   LocationUpdatedEventSchema,
+  PresenceEventSchema,
+  TOPIC_NAMES,
   type LocationUpdatedEvent,
   type PresenceEntry,
 } from '@llt/contracts';
@@ -11,6 +13,8 @@ export interface BroadcasterOptions {
   bus: EventBus;
   io: Pick<GatewayServer, 'to'>;
   topic: string;
+  /** Topic carrying `presence.offline` and `presence.stale` events. */
+  presenceTopic?: string;
   /**
    * One group per gateway pod (e.g. `broadcaster-gateway-1`) so EVERY pod sees EVERY event
    * and can push it to its own sockets. A shared group would split the events between pods.
@@ -50,12 +54,15 @@ export function toPresenceEntry(
 }
 
 /**
- * Consumes location-updates and fans out to this pod's authenticated sockets.
+ * Consumes `location-updates` and `presence-events` and fans out to this pod's authenticated sockets.
  * Per flush it keeps only the NEWEST entry per user: the map only needs the latest position,
  * and it cuts the number of socket frames a lot.
  */
 export class Broadcaster {
   private pending = new Map<string, PresenceEntry>();
+  /** Short-lived offline tombstones (`userId -> offlineAtMs`) so in-flight pre-offline
+   *  `location-updates` from the other topic cannot resurrect a ghost marker on live maps. */
+  private readonly offlineTombstones = new Map<string, number>();
   private timer: NodeJS.Timeout | undefined;
   private consumer: ConsumerHandle | undefined;
   /** How many records were skipped as too old (visible in tests and the stop() log). */
@@ -63,27 +70,79 @@ export class Broadcaster {
 
   constructor(private readonly options: BroadcasterOptions) {}
 
+  private recordOfflineTombstone(userId: string, offlineAtMs: number, nowMs: number): void {
+    const prev = this.offlineTombstones.get(userId);
+    if (prev === undefined || offlineAtMs >= prev) {
+      this.offlineTombstones.set(userId, offlineAtMs);
+    }
+    // Keep tombstones bounded: drop entries older than 2x staleAfterMs (at least 120 s).
+    const ttlMs = Math.max(this.options.staleAfterMs * 2, 120_000);
+    if (this.offlineTombstones.size > 1_000) {
+      for (const [uid, ts] of this.offlineTombstones) {
+        if (nowMs - ts > ttlMs) this.offlineTombstones.delete(uid);
+      }
+    }
+  }
+
   async start(): Promise<void> {
     const { bus, topic, groupId, logger } = this.options;
+    const presenceTopic = this.options.presenceTopic ?? TOPIC_NAMES.PRESENCE_EVENTS;
     this.consumer = await bus.subscribe(
       // Live view only needs what happens from now on; history is the history-writer's job.
-      { groupId, topics: [topic], fromBeginning: false },
+      { groupId, topics: [topic, presenceTopic], fromBeginning: false },
       async (msg) => this.onMessage(msg),
     );
     this.timer = setInterval(() => this.flush(), this.options.flushIntervalMs);
     this.timer.unref();
-    logger.info({ groupId, topic }, 'broadcaster started');
+    logger.info({ groupId, topic, presenceTopic }, 'broadcaster started');
   }
 
   private async onMessage(msg: ConsumedMessage): Promise<void> {
     const { bus, logger } = this.options;
+    const presenceTopic = this.options.presenceTopic ?? TOPIC_NAMES.PRESENCE_EVENTS;
+
     try {
       if (msg.value === null) return; // tombstone: nothing to show
-      const event = LocationUpdatedEventSchema.parse(JSON.parse(msg.value));
-      const now = this.options.now ?? Date.now;
-      if (now() - event.receivedAt > this.options.staleAfterMs) {
+      const parsedJson: unknown = JSON.parse(msg.value);
+      const now = (this.options.now ?? Date.now)();
+
+      if (msg.topic === presenceTopic) {
+        const presenceEvent = PresenceEventSchema.parse(parsedJson);
+        if (now - presenceEvent.occurredAt > this.options.staleAfterMs) {
+          this.skippedStale += 1;
+          return;
+        }
+        if (presenceEvent.type === 'presence.offline') {
+          this.pending.delete(presenceEvent.userId);
+          this.recordOfflineTombstone(presenceEvent.userId, presenceEvent.occurredAt, now);
+          this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
+            userId: presenceEvent.userId,
+            reason: presenceEvent.reason,
+          });
+        } else if (presenceEvent.type === 'presence.stale') {
+          this.pending.delete(presenceEvent.userId);
+          this.recordOfflineTombstone(presenceEvent.userId, presenceEvent.lastSeenAt, now);
+          this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
+            userId: presenceEvent.userId,
+            reason: 'stale',
+          });
+        }
+        return;
+      }
+
+      const event = LocationUpdatedEventSchema.parse(parsedJson);
+      if (now - event.receivedAt > this.options.staleAfterMs) {
         this.skippedStale += 1; // history is the history-writer's job, the live map skips it
         return;
+      }
+      const offlineAt = this.offlineTombstones.get(event.userId);
+      if (offlineAt !== undefined) {
+        if (event.receivedAt <= offlineAt) {
+          this.skippedStale += 1;
+          return;
+        }
+        // Strictly newer update after offline -> user resumed sharing.
+        this.offlineTombstones.delete(event.userId);
       }
       const entry = toPresenceEntry(event, msg);
       const current = this.pending.get(entry.userId);
@@ -93,7 +152,7 @@ export class Broadcaster {
       // A bad record must not stop the consumer. Park it in the DLQ and carry on.
       logger.warn(
         { topic: msg.topic, partition: msg.partition, offset: msg.offset },
-        'unparseable location record sent to DLQ',
+        'unparseable record sent to DLQ by broadcaster',
       );
       await bus
         .publishDlq({
@@ -122,7 +181,7 @@ export class Broadcaster {
     if (this.timer) clearInterval(this.timer);
     this.flush();
     if (this.skippedStale > 0) {
-      this.options.logger.info({ skippedStale: this.skippedStale }, 'skipped stale location records');
+      this.options.logger.info({ skippedStale: this.skippedStale }, 'skipped stale records');
     }
     await this.consumer?.stop();
   }

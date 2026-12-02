@@ -86,6 +86,7 @@ export class InMemoryEventBus implements EventBus {
           commitOffset: async (offset: string) => {
             this.committedOffsets.set(`${groupId}:${msg.topic}:${msg.partition}`, offset);
           },
+          heartbeat: async () => {},
           pause: () => {},
           resume: () => {},
         });

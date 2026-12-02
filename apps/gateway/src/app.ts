@@ -1,16 +1,24 @@
 import type { GatewayEnv } from '@llt/config';
+import { KAFKA_HEADERS, PresenceOfflineEventSchema } from '@llt/contracts';
 import type { EventBus } from '@llt/kafka';
 import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
-import { registerAuthRoutes, type CookieNames } from './auth/routes.js';
 import type { OidcProvider } from './auth/oidc.js';
+import { registerAuthRoutes, type CookieNames } from './auth/routes.js';
 import { Broadcaster } from './broadcaster.js';
+import { NoopGatewayDatabase, type GatewayDatabase } from './db/postgres.js';
+import { registerHistoryRoutes } from './history/routes.js';
 import { buildAllowedOrigins } from './http/origin.js';
 import { RedisDedupeStore, type DedupeStore } from './location/dedupe.js';
 import { createLocationPipeline } from './location/pipeline.js';
+import { RedisPlausibilityStore, type PlausibilityStore } from './location/plausibility.js';
+import {
+  RedisGatewayPresenceStore,
+  type GatewayPresenceStore,
+} from './presence/presence-reader.js';
 import { RedisRateLimiter, type RateLimiter } from './ratelimit/token-bucket.js';
 import { RedisSessionStore, type SessionStore } from './session/session-store.js';
 import { attachSocketServer, type GatewayServer } from './socket/socket-server.js';
@@ -21,13 +29,19 @@ export interface GatewayDeps {
   bus: EventBus;
   oidc: OidcProvider;
   logger: Logger;
+  /** Postgres repository for login user upsert + history REST API (Noop default in Redis-only tests). */
+  db?: GatewayDatabase;
   /** Overridable for tests; default to the Redis implementations. */
   store?: SessionStore;
   dedupe?: DedupeStore;
   limiter?: RateLimiter;
-  /** Defaults: 5 s expiry sweep, 150 ms broadcast batching. Tests shorten them. */
+  plausibility?: PlausibilityStore;
+  presence?: GatewayPresenceStore;
+  /** Defaults: 5 s expiry sweep, 150 ms broadcast batching, 5 s disconnect grace. Tests shorten them. */
   sweepIntervalMs?: number;
   flushIntervalMs?: number;
+  disconnectGraceMs?: number;
+  socketHeartbeatIntervalMs?: number;
   /** How long `stop()` spreads socket disconnects over. Default 10 s (plan 05); tests use 0. */
   drainMs?: number;
 }
@@ -57,6 +71,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
   const { names: cookieNames, secure } = cookieNamesFor(config);
   const allowedOrigins = buildAllowedOrigins(config.CORS_ALLOWED_ORIGINS, config.APP_BASE_URL);
 
+  const db = deps.db ?? new NoopGatewayDatabase();
   const store =
     deps.store ??
     new RedisSessionStore(redis, {
@@ -67,6 +82,9 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
   const dedupe = deps.dedupe ?? new RedisDedupeStore(redis, config.LOCATION_DEDUPE_TTL_SEC);
   // Plan: 1 update/s sustained, bursts of 3.
   const limiter = deps.limiter ?? new RedisRateLimiter(redis, { refillPerSec: 1, burst: 3 });
+  const plausibility =
+    deps.plausibility ?? new RedisPlausibilityStore(redis, config.LOCATION_LAST_TTL_SEC);
+  const presence = deps.presence ?? new RedisGatewayPresenceStore(redis);
 
   // NOTE: request logging stays off on purpose: /auth/callback URLs carry a one-time OIDC code.
   // Fastify 5.12 deprecates this option (replacement: logController); revisit before Fastify 6.
@@ -81,15 +99,42 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     bus,
     dedupe,
     limiter,
+    plausibility,
     topic: config.KAFKA_TOPIC,
     maxClockSkewMs: config.LOCATION_MAX_CLOCK_SKEW_MS,
     maxAgeMs: config.LOCATION_MAX_AGE_MS,
+    maxSpeedMps: config.LOCATION_MAX_SPEED_MPS,
     logger,
   });
+
+  const publishPresenceOffline = async (
+    userId: string,
+    reason: 'stopped' | 'disconnected',
+  ): Promise<void> => {
+    const offlineEvent = PresenceOfflineEventSchema.parse({
+      schemaVersion: 1,
+      type: 'presence.offline',
+      eventId: crypto.randomUUID(),
+      occurredAt: Date.now(),
+      userId,
+      reason,
+    });
+    await bus.publish({
+      topic: config.KAFKA_PRESENCE_TOPIC,
+      key: userId,
+      value: JSON.stringify(offlineEvent),
+      headers: {
+        [KAFKA_HEADERS.CONTENT_TYPE]: 'application/json',
+        [KAFKA_HEADERS.SCHEMA_VERSION]: '1',
+        [KAFKA_HEADERS.EVENT_TYPE]: offlineEvent.type,
+      },
+    });
+  };
 
   const sockets = attachSocketServer({
     httpServer: app.server,
     store,
+    presence,
     logger,
     allowedOrigins,
     sessionCookieName: cookieNames.session,
@@ -101,12 +146,19 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       clientRemoveMs: config.LOCATION_CLIENT_REMOVE_MS,
     },
     handleLocationUpdate,
+    publishPresenceOffline,
+    disconnectGraceMs: deps.disconnectGraceMs ?? config.LOCATION_DISCONNECT_GRACE_MS,
+    ...(deps.socketHeartbeatIntervalMs !== undefined
+      ? { socketHeartbeatIntervalMs: deps.socketHeartbeatIntervalMs }
+      : {}),
     sweepIntervalMs: deps.sweepIntervalMs ?? 5_000,
   });
 
   registerAuthRoutes(app, {
     store,
     oidc,
+    db,
+    defaultIssuer: config.OIDC_ISSUER_URL,
     logger,
     appBaseUrl: config.APP_BASE_URL,
     allowedOrigins,
@@ -117,8 +169,20 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     onSessionEnded: sockets.endSession,
   });
 
+  registerHistoryRoutes(app, {
+    store,
+    db,
+    bus,
+    plausibility,
+    lastLocationTopic: config.KAFKA_LAST_LOCATION_TOPIC,
+    sessionCookieName: cookieNames.session,
+    allowedOrigins,
+    logger,
+  });
+
   let draining = false;
   app.get('/healthz', async () => ({ status: 'ok' }));
+  // Postgres is intentionally NOT in /readyz: a history-DB outage must never take live tracking offline.
   app.get('/readyz', async (_req, reply) => {
     if (draining) return reply.code(503).send({ status: 'draining' });
     const [redisOk, kafkaOk] = await Promise.all([
@@ -126,13 +190,16 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       bus.healthCheck().catch(() => false),
     ]);
     const ready = redisOk && kafkaOk;
-    return reply.code(ready ? 200 : 503).send({ status: ready ? 'ready' : 'not_ready', redisOk, kafkaOk });
+    return reply
+      .code(ready ? 200 : 503)
+      .send({ status: ready ? 'ready' : 'not_ready', redisOk, kafkaOk });
   });
 
   const broadcaster = new Broadcaster({
     bus,
     io: sockets.io,
     topic: config.KAFKA_TOPIC,
+    presenceTopic: config.KAFKA_PRESENCE_TOPIC,
     groupId: `${config.KAFKA_BROADCASTER_GROUP}-${config.INSTANCE_ID}`,
     flushIntervalMs: deps.flushIntervalMs ?? 150,
     staleAfterMs: config.LOCATION_STALE_AFTER_MS,

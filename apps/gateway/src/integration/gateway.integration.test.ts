@@ -1,5 +1,9 @@
 import { LocationUpdatedEventSchema, type PresenceEntry } from '@llt/contracts';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  RedisGatewayPresenceStore,
+  type GatewayPresenceStore,
+} from '../presence/presence-reader.js';
 import {
   APP_URL,
   ORIGIN,
@@ -392,6 +396,9 @@ describe('production cookies', () => {
       SESSION_SECRET: 'a-long-random-production-secret-for-tests',
       SESSION_ENCRYPTION_KEY: 'ab'.repeat(32),
       OIDC_CLIENT_SECRET: 'real-client-secret',
+      DATABASE_URL: 'postgres://prod_user:strong_pw@timescaledb:5432/tracker',
+      REDIS_URL: 'redis://:strong_pw@redis:6379',
+      KAFKA_BROKERS: 'kafka:29092',
     });
   });
 
@@ -476,5 +483,253 @@ describe('graceful shutdown', () => {
 
     await closed;
     await stopping;
+  });
+});
+
+describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconnect grace)', () => {
+  it('PLAUSIBILITY: normal movement passes, teleport > 300 m/s is rejected over a real socket', async () => {
+    const cookie = await env.login(pod, 'uri');
+    const s = await env.connected(pod, cookie);
+    expect(await sendUpdate(s, { lat: 23.0225, lng: 72.5714 })).toMatchObject({ ok: true });
+    // ~22 m step -> plausible
+    expect(await sendUpdate(s, { lat: 23.0227, lng: 72.5714 })).toMatchObject({ ok: true });
+    // Teleport ~440 km to Mumbai -> rejected before Kafka
+    const before = recordsBefore();
+    expect(await sendUpdate(s, { lat: 19.076, lng: 72.8777 })).toEqual({
+      ok: false,
+      code: 'INVALID_PAYLOAD',
+    });
+    await sleep(50);
+    expect(recordsBefore()).toBe(before);
+  });
+
+  it('SNAPSHOT: a newly connected socket receives live presence from Redis (excluding stale entries)', async () => {
+    const now = Date.now();
+    const freshId = crypto.randomUUID();
+    await env.redis.zadd('presence:lastseen', String(now - 2_000), 'victor-sub');
+    await env.redis.hset('presence:user:victor-sub', {
+      userId: 'victor-sub',
+      displayName: 'Victor',
+      lat: '23.03',
+      lng: '72.58',
+      accuracyM: '6',
+      headingDeg: '',
+      speedMps: '',
+      occurredAt: String(now - 2_050),
+      receivedAt: String(now - 2_000),
+      eventId: freshId,
+      source: 'gps',
+      partition: '0',
+      offset: '9',
+    });
+    // Stale entry (> 30 s old) must NOT appear in snapshot
+    await env.redis.zadd('presence:lastseen', String(now - 45_000), 'ancient-sub');
+
+    const cookie = await env.login(pod, 'wendy');
+    const s = env.socket(pod, { cookie });
+    const snapshot = (await once(s, 'presence:snapshot')) as PresenceEntry[];
+    expect(snapshot.some((e) => e.userId === 'victor-sub' && e.lat === 23.03)).toBe(true);
+    expect(snapshot.some((e) => e.userId === 'ancient-sub')).toBe(false);
+  });
+
+  it('SHARING STOP: emitting sharing:stop publishes presence.offline and broadcasts user:offline', async () => {
+    const [c1, c2] = await Promise.all([env.login(pod, 'xena'), env.login(pod, 'yuri')]);
+    const xena = await env.connected(pod, c1);
+    const yuri = await env.connected(pod, c2);
+
+    expect(await sendUpdate(xena)).toMatchObject({ ok: true });
+    const offlinePromise = once(yuri, 'user:offline') as Promise<{
+      userId: string;
+      reason: string;
+    }>;
+    xena.emit('sharing:stop', {});
+    expect(await offlinePromise).toEqual({ userId: 'xena-sub', reason: 'stopped' });
+  });
+
+  it('DISCONNECT GRACE (plan test 7): reload within grace emits NO offline; closing the last socket emits offline after grace', async () => {
+    const gracePod = await env.addPod('gateway-grace', {}, { disconnectGraceMs: 250 });
+    try {
+      const [zoeCookie, watcherCookie] = await Promise.all([
+        env.login(gracePod, 'zoe'),
+        env.login(gracePod, 'watcher'),
+      ]);
+      const watcher = await env.connected(gracePod, watcherCookie);
+      const offlineEvents: { userId: string; reason: string }[] = [];
+      watcher.on('user:offline', (evt) => {
+        if (evt.userId === 'zoe-sub') offlineEvents.push(evt);
+      });
+
+      // 1. Zoe shares on tab1, then reloads (disconnects tab1, connects tab2 within 250 ms grace)
+      const tab1 = await env.connected(gracePod, zoeCookie);
+      expect(await sendUpdate(tab1)).toMatchObject({ ok: true });
+      tab1.close();
+      await sleep(60);
+      const tab2 = await env.connected(gracePod, zoeCookie);
+      expect(await sendUpdate(tab2, { lat: 23.0226, lng: 72.5714 })).toMatchObject({ ok: true });
+
+      // Wait well past the 250 ms grace timer from tab1 -> still online!
+      await sleep(400);
+      expect(offlineEvents).toHaveLength(0);
+
+      // 2. Now Zoe closes her only remaining tab and does NOT return -> offline after grace!
+      const offlineReceived = once(watcher, 'user:offline', 3_000);
+      tab2.close();
+      expect(await offlineReceived).toEqual({ userId: 'zoe-sub', reason: 'disconnected' });
+    } finally {
+      await gracePod.gateway.stop();
+    }
+  });
+
+  it('DB OUTAGE / HUNG AT LOGIN (A2): login completes immediately even when Postgres upsert rejects or never resolves', async () => {
+    const brokenDbPod = await env.addPod(
+      'gateway-broken-db',
+      {},
+      {
+        db: {
+          upsertUser: async () => {
+            throw new Error('ECONNREFUSED 127.0.0.1:5432');
+          },
+          getUserHistory: async () => [],
+          deleteUserHistory: async () => 0,
+          close: async () => {},
+        },
+      },
+    );
+    const cookie = await env.login(brokenDbPod, 'survivor');
+    expect(cookie).toContain('sid=');
+    expect((await fetch(`${brokenDbPod.baseUrl}/auth/me`, { headers: { cookie } })).status).toBe(
+      200,
+    );
+
+    // Hung DB stub whose `upsertUser` NEVER resolves: login must still complete well within 500 ms!
+    const hungDbPod = await env.addPod(
+      'gateway-hung-db',
+      {},
+      {
+        db: {
+          upsertUser: () => new Promise<void>(() => {}),
+          getUserHistory: async () => [],
+          deleteUserHistory: async () => 0,
+          close: async () => {},
+        },
+      },
+    );
+    const startedAt = Date.now();
+    const hungCookie = await env.login(hungDbPod, 'fastlogin');
+    const elapsedMs = Date.now() - startedAt;
+    expect(hungCookie).toContain('sid=');
+    expect(elapsedMs).toBeLessThan(500);
+    expect(
+      (await fetch(`${hungDbPod.baseUrl}/auth/me`, { headers: { cookie: hungCookie } })).status,
+    ).toBe(200);
+    // Let the 500 ms background deadline fire and clean up its timer cleanly
+    await sleep(550);
+  });
+
+  it('SOCKET HEARTBEAT TTL: long-lived tab survives past socket TTL while a second tab opens and closes', async () => {
+    const shortTtlStore = new RedisGatewayPresenceStore(env.redis, 500);
+    const hbPod = await env.addPod(
+      'gateway-socket-hb',
+      {},
+      {
+        presence: shortTtlStore,
+        socketHeartbeatIntervalMs: 80,
+        disconnectGraceMs: 150,
+      },
+    );
+    try {
+      const [tabCookie, watcherCookie] = await Promise.all([
+        env.login(hbPod, 'longlived'),
+        env.login(hbPod, 'hbwatcher'),
+      ]);
+      const watcher = await env.connected(hbPod, watcherCookie);
+      const offlineEvents: { userId: string; reason: string }[] = [];
+      watcher.on('user:offline', (evt) => {
+        if (evt.userId === 'longlived-sub') offlineEvents.push(evt);
+      });
+
+      // Tab 1 connects and stays open well past the 500 ms socket TTL (750 ms).
+      const tab1 = await env.connected(hbPod, tabCookie);
+      expect(await sendUpdate(tab1)).toMatchObject({ ok: true });
+      await sleep(750);
+
+      // Tab 2 connects, shares, and disconnects: Tab 1's heartbeat kept its lease alive,
+      // so closing Tab 2 must NOT drop the count to 0 or publish user:offline.
+      const tab2 = await env.connected(hbPod, tabCookie);
+      expect(await sendUpdate(tab2, { lat: 23.0226, lng: 72.5714 })).toMatchObject({ ok: true });
+      tab2.close();
+      await sleep(300);
+      expect(await shortTtlStore.getSocketCount('longlived-sub')).toBe(1);
+      expect(offlineEvents).toHaveLength(0);
+
+      // Now Tab 1 closes -> count reaches 0 -> user:offline fires after grace.
+      const offlineReceived = once(watcher, 'user:offline', 3_000);
+      tab1.close();
+      expect(await offlineReceived).toEqual({ userId: 'longlived-sub', reason: 'disconnected' });
+      expect(await shortTtlStore.getSocketCount('longlived-sub')).toBe(0);
+    } finally {
+      await hbPod.gateway.stop();
+    }
+  });
+
+  it('SOCKET FAILED REGISTER: a failed registerSocket on connect does NOT call unregisterSocket or steal another live socket count', async () => {
+    const inner = new RedisGatewayPresenceStore(env.redis, 60_000);
+    let registerCalls = 0;
+    const unregisterSpy = vi.fn(
+      (userId: string, socketId: string, nowMs?: number) =>
+        inner.unregisterSocket(userId, socketId, nowMs),
+    );
+    const flakyStore: GatewayPresenceStore = {
+      getSnapshot: (nowMs, staleAfterMs) => inner.getSnapshot(nowMs, staleAfterMs),
+      registerSocket: async (userId, socketId, nowMs) => {
+        if (userId === 'flaky-sub') {
+          registerCalls += 1;
+          if (registerCalls === 2) {
+            throw new Error('redis transient write failure');
+          }
+        }
+        return inner.registerSocket(userId, socketId, nowMs);
+      },
+      unregisterSocket: unregisterSpy,
+      getSocketCount: (userId, nowMs) => inner.getSocketCount(userId, nowMs),
+    };
+
+    const flakyPod = await env.addPod(
+      'gateway-flaky-sock',
+      {},
+      {
+        presence: flakyStore,
+        socketHeartbeatIntervalMs: 60_000,
+        disconnectGraceMs: 150,
+      },
+    );
+    const [flakyCookie, watcherCookie] = await Promise.all([
+      env.login(flakyPod, 'flaky'),
+      env.login(flakyPod, 'flakywatcher'),
+    ]);
+    const watcher = await env.connected(flakyPod, watcherCookie);
+    const offlineEvents: { userId: string; reason: string }[] = [];
+    watcher.on('user:offline', (evt) => {
+      if (evt.userId === 'flaky-sub') offlineEvents.push(evt);
+    });
+
+    // Socket 1 registers normally (count = 1).
+    const s1 = await env.connected(flakyPod, flakyCookie);
+    expect(await sendUpdate(s1)).toMatchObject({ ok: true });
+    expect(await inner.getSocketCount('flaky-sub')).toBe(1);
+
+    // Socket 2 connects while registerSocket throws, shares, then disconnects.
+    const s2 = await env.connected(flakyPod, flakyCookie);
+    expect(await sendUpdate(s2, { lat: 23.0226, lng: 72.5714 })).toMatchObject({ ok: true });
+    s2.close();
+    await sleep(250);
+
+    // Unregister must NOT have been called for s2, s1's count stays 1, and no offline fired!
+    expect(unregisterSpy).not.toHaveBeenCalled();
+    expect(await inner.getSocketCount('flaky-sub')).toBe(1);
+    expect(offlineEvents).toHaveLength(0);
+
+    s1.close();
+    await sleep(50);
   });
 });

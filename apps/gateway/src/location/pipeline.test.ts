@@ -1,10 +1,12 @@
-import { LocationUpdatedEventSchema, type SessionUser } from '@llt/contracts';
+import { LocationUpdatedEventSchema, haversineMeters, type SessionUser } from '@llt/contracts';
 import { InMemoryEventBus } from '@llt/kafka';
 import { createLogger } from '@llt/observability';
+import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryRateLimiter } from '../ratelimit/token-bucket.js';
 import { InMemoryDedupeStore } from './dedupe.js';
 import { createLocationPipeline } from './pipeline.js';
+import { InMemoryPlausibilityStore } from './plausibility.js';
 
 const alice: SessionUser = { sub: 'alice-sub', displayName: 'Alice' };
 const NOW = 1_800_000_000_000;
@@ -241,5 +243,129 @@ describe('location pipeline', () => {
     publish.mockRestore();
     const retry = await handle(alice, payload);
     expect(retry).toMatchObject({ ok: true, partition: expect.any(Number) });
+  });
+
+  describe('plausibility check (implied speed <= maxSpeedMps)', () => {
+    it('accepts first update, accepts at exact 300 m/s limit, rejects just over and teleports, and releases dedupe key', async () => {
+      let clock = NOW;
+      const bus = new InMemoryEventBus(3);
+      await bus.connect();
+      const plausibility = new InMemoryPlausibilityStore();
+      const dedupe = new InMemoryDedupeStore();
+      const limiter = new InMemoryRateLimiter({ refillPerSec: 10, burst: 10 }, () => clock);
+
+      const handle = createLocationPipeline({
+        bus,
+        dedupe,
+        limiter,
+        plausibility,
+        topic: 'location-updates',
+        maxClockSkewMs: 60_000,
+        maxAgeMs: 60_000,
+        maxSpeedMps: 300,
+        logger: createLogger({ service: 'test', level: 'silent' }),
+        now: () => clock,
+      });
+
+      // 1. First update (no previous position) passes and saves loc:last:alice-sub
+      expect(await handle(alice, validPayload({ lat: 0, lng: 0, occurredAt: clock }))).toMatchObject({
+        ok: true,
+      });
+      expect(await plausibility.getLast(alice.sub)).toEqual({ lat: 0, lng: 0, receivedAt: clock });
+
+      // 2. Teleport (Ahmedabad ~2,500 km away 3 s later) is rejected; dedupe key released; loc:last unchanged
+      clock += 3_000;
+      const teleportEventId = crypto.randomUUID();
+      expect(
+        await handle(
+          alice,
+          validPayload({ eventId: teleportEventId, lat: 23.0225, lng: 72.5714, occurredAt: clock }),
+        ),
+      ).toEqual({ ok: false, code: 'INVALID_PAYLOAD' });
+      expect(await plausibility.getLast(alice.sub)).toEqual({
+        lat: 0,
+        lng: 0,
+        receivedAt: NOW,
+      });
+
+      // Because dedupe was released on rejection, reusing `teleportEventId` with a valid coordinate succeeds!
+      const metersPerDeg = haversineMeters({ lat: 0, lng: 0 }, { lat: 1, lng: 0 });
+      // Over 10 s total elapsed from NOW, 3,000 m === 300 m/s.
+      clock = NOW + 10_000;
+      const exactDeg = 3_000 / metersPerDeg;
+      const exactDist = haversineMeters({ lat: 0, lng: 0 }, { lat: exactDeg, lng: 0 });
+      const atLimitLat = exactDeg * (2_999.999 / exactDist);
+      const justOverLat = exactDeg * (3_005 / exactDist);
+
+      // 3. Just over 300 m/s -> INVALID_PAYLOAD
+      expect(
+        await handle(alice, validPayload({ lat: justOverLat, lng: 0, occurredAt: clock })),
+      ).toEqual({ ok: false, code: 'INVALID_PAYLOAD' });
+
+      // 4. Right at 300 m/s -> accepted (reusing teleportEventId proves dedupe was released)
+      expect(
+        await handle(
+          alice,
+          validPayload({ eventId: teleportEventId, lat: atLimitLat, lng: 0, occurredAt: clock }),
+        ),
+      ).toMatchObject({ ok: true });
+    });
+
+    it('does NOT update loc:last when Kafka publish fails', async () => {
+      const bus = new InMemoryEventBus(3);
+      await bus.connect();
+      vi.spyOn(bus, 'publish').mockRejectedValueOnce(new Error('broker down'));
+      const plausibility = new InMemoryPlausibilityStore();
+
+      const handle = createLocationPipeline({
+        bus,
+        dedupe: new InMemoryDedupeStore(),
+        limiter: new InMemoryRateLimiter({ refillPerSec: 10, burst: 10 }, () => NOW),
+        plausibility,
+        topic: 'location-updates',
+        maxClockSkewMs: 60_000,
+        maxAgeMs: 60_000,
+        logger: createLogger({ service: 'test', level: 'silent' }),
+        now: () => NOW,
+      });
+
+      expect(await handle(alice, validPayload())).toEqual({ ok: false, code: 'UNAVAILABLE' });
+      expect(await plausibility.getLast(alice.sub)).toBeNull();
+    });
+
+    it('logs WARN and fails open (never drops updates silently) when Redis plausibility store errors', async () => {
+      const lines: string[] = [];
+      const dest = new Writable({
+        write(chunk, _enc, cb) {
+          lines.push(chunk.toString());
+          cb();
+        },
+      });
+      const warnLogger = createLogger({ service: 'test', level: 'warn', destination: dest });
+
+      const bus = new InMemoryEventBus(3);
+      await bus.connect();
+      const plausibility = new InMemoryPlausibilityStore();
+      vi.spyOn(plausibility, 'getLast').mockRejectedValueOnce(new Error('redis timeout'));
+      vi.spyOn(plausibility, 'setLast').mockRejectedValueOnce(new Error('redis timeout'));
+
+      const handle = createLocationPipeline({
+        bus,
+        dedupe: new InMemoryDedupeStore(),
+        limiter: new InMemoryRateLimiter({ refillPerSec: 10, burst: 10 }, () => NOW),
+        plausibility,
+        topic: 'location-updates',
+        maxClockSkewMs: 60_000,
+        maxAgeMs: 60_000,
+        logger: warnLogger,
+        now: () => NOW,
+      });
+
+      const ack = await handle(alice, validPayload());
+      expect(ack).toMatchObject({ ok: true, partition: expect.any(Number) });
+      // Both the read failure and the post-ack write failure must be logged at WARN (never silent).
+      expect(lines.length).toBeGreaterThanOrEqual(2);
+      expect(lines.some((l) => l.includes('failing open'))).toBe(true);
+    });
   });
 });

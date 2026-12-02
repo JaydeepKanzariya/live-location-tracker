@@ -1,22 +1,88 @@
 import { HistoryWriterEnvSchema, loadConfig } from '@llt/config';
-import { TOPIC_NAMES } from '@llt/contracts';
+import { KafkaEventBus } from '@llt/kafka';
 import { createLogger } from '@llt/observability';
+import pg from 'pg';
+import { PostgresHistoryRepository } from './repository.js';
+import { HistoryWriter } from './writer.js';
 
 /**
- * Phase 0 skeleton for the standalone DB history-writer process.
- * WHY a separate process & consumer group (`location-db-writer`):
+ * Standalone DB history-writer process (consumer group `location-db-writer`).
+ *
+ * WHY a separate process & shared consumer group:
  * Database stalls or slow bulk writes must NEVER slow down the live map fan-out.
- * Partitions split across history-writer replicas, and offsets commit only AFTER DB COMMIT.
+ * Partitions split across history-writer replicas as a work queue, and Kafka offsets
+ * commit strictly AFTER the Postgres transaction commits.
+ *
+ * Schema migrations are run separately via `npm run v1:db:migrate` (never on app boot).
  */
 const config = loadConfig(HistoryWriterEnvSchema);
 const logger = createLogger({ service: 'history-writer', level: config.LOG_LEVEL });
 
-logger.info(
-  {
-    consumerGroup: config.KAFKA_DB_WRITER_GROUP,
-    topic: TOPIC_NAMES.LOCATION_UPDATES,
-    batchMaxSize: config.DB_BATCH_MAX_SIZE,
+const pool = new pg.Pool({
+  connectionString: config.DATABASE_URL,
+  max: 10,
+  connectionTimeoutMillis: 5_000,
+});
+pool.on('error', (err) => logger.error({ err: err.message }, 'postgres pool error'));
+
+const bus = new KafkaEventBus({
+  brokers: config.KAFKA_BROKERS,
+  clientId: `${config.KAFKA_CLIENT_ID}-history-writer`,
+  driver: config.KAFKA_DRIVER,
+  ssl: config.KAFKA_SSL,
+  ...(config.KAFKA_SASL_USERNAME
+    ? {
+        sasl: {
+          mechanism: config.KAFKA_SASL_MECHANISM,
+          username: config.KAFKA_SASL_USERNAME,
+          password: config.KAFKA_SASL_PASSWORD,
+        },
+      }
+    : {}),
+});
+
+const writer = new HistoryWriter({
+  bus,
+  repo: new PostgresHistoryRepository(pool),
+  topic: config.KAFKA_TOPIC,
+  groupId: config.KAFKA_DB_WRITER_GROUP,
+  batchMaxSize: config.DB_BATCH_MAX_SIZE,
+  downsample: {
     minDistanceM: config.HISTORY_MIN_DISTANCE_M,
+    minIntervalMs: config.HISTORY_MIN_INTERVAL_MS,
   },
-  'history-writer skeleton initialized (Phase 0)',
-);
+  logger,
+});
+
+async function main(): Promise<void> {
+  await bus.connect();
+  await writer.start();
+
+  let stopping = false;
+  const shutdown = async (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    logger.info({ signal }, 'shutting down history-writer');
+    let exitCode = 0;
+    try {
+      await writer.stop();
+      await bus.disconnect();
+      await pool.end();
+    } catch (err) {
+      exitCode = 1;
+      logger.error({ err: err instanceof Error ? err.message : String(err) }, 'shutdown failed');
+    } finally {
+      process.exit(exitCode);
+    }
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+}
+
+main().catch((err: unknown) => {
+  logger.fatal(
+    { err: err instanceof Error ? err.message : String(err) },
+    'history-writer failed to start',
+  );
+  process.exit(1);
+});

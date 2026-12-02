@@ -8,6 +8,8 @@ import { io as connect, type Socket } from 'socket.io-client';
 import { buildGateway, type Gateway } from '../app.js';
 import type { LoginResult, LoginStart, OidcProvider } from '../auth/oidc.js';
 import { userFromClaims } from '../auth/oidc.js';
+import type { GatewayDatabase } from '../db/postgres.js';
+import type { GatewayPresenceStore } from '../presence/presence-reader.js';
 
 export const ORIGIN = 'http://localhost:5173';
 export const APP_URL = 'http://localhost:3000';
@@ -88,7 +90,15 @@ export class TestEnv {
   async addPod(
     instanceId: string,
     env: Record<string, string> = {},
-    options: { sweepIntervalMs?: number; flushIntervalMs?: number; drainMs?: number } = {},
+    options: {
+      sweepIntervalMs?: number;
+      flushIntervalMs?: number;
+      disconnectGraceMs?: number;
+      socketHeartbeatIntervalMs?: number;
+      drainMs?: number;
+      db?: GatewayDatabase;
+      presence?: GatewayPresenceStore;
+    } = {},
   ): Promise<Pod> {
     const config = loadConfig(GatewayEnvSchema, {
       NODE_ENV: 'test',
@@ -105,9 +115,17 @@ export class TestEnv {
       redis,
       bus: this.bus,
       oidc: this.oidc,
+      ...(options.db ? { db: options.db } : {}),
+      ...(options.presence ? { presence: options.presence } : {}),
       logger: createLogger({ service: `test:${instanceId}`, level: 'silent' }),
       sweepIntervalMs: options.sweepIntervalMs ?? 60_000,
       flushIntervalMs: options.flushIntervalMs ?? 50,
+      ...(options.disconnectGraceMs !== undefined
+        ? { disconnectGraceMs: options.disconnectGraceMs }
+        : {}),
+      ...(options.socketHeartbeatIntervalMs !== undefined
+        ? { socketHeartbeatIntervalMs: options.socketHeartbeatIntervalMs }
+        : {}),
       drainMs: options.drainMs ?? 0, // tests do not want to wait the real 10 s
     });
     const port = await gateway.start(0, '127.0.0.1');

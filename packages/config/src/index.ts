@@ -26,6 +26,18 @@ export const BaseEnvSchema = z.object({
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional().default(''),
 });
 
+/**
+ * Local-development defaults. They are public (they're in this repo), so services
+ * refuse to start in production while any of them is still in use.
+ */
+export const DEV_DEFAULTS = {
+  SESSION_SECRET: 'dev-only-change-me',
+  SESSION_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  OIDC_CLIENT_SECRET: 'location-tracker-secret',
+  DATABASE_URL: 'postgres://tracker:tracker@localhost:5432/tracker',
+  REDIS_URL: 'redis://localhost:6379',
+} as const;
+
 export const KafkaEnvSchema = z.object({
   KAFKA_BROKERS: csvList.default(['localhost:9092']),
   KAFKA_CLIENT_ID: z.string().min(1).default('live-location-tracker'),
@@ -44,16 +56,6 @@ export const KafkaEnvSchema = z.object({
   KAFKA_SASL_PASSWORD: z.string().optional().default(''),
 });
 
-/**
- * Local-development defaults. They are public (they're in this repo), so the gateway
- * refuses to start in production while any of them is still in use.
- */
-export const DEV_DEFAULTS = {
-  SESSION_SECRET: 'dev-only-change-me',
-  SESSION_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-  OIDC_CLIENT_SECRET: 'location-tracker-secret',
-} as const;
-
 function isHttps(value: string): boolean {
   try {
     return new URL(value).protocol === 'https:';
@@ -62,16 +64,98 @@ function isHttps(value: string): boolean {
   }
 }
 
-function isLocalHost(value: string): boolean {
+function isLocalHostname(host: string): boolean {
+  const lower = host.toLowerCase();
+  return (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower === '127.0.0.1' ||
+    lower === '[::1]' ||
+    lower === '::1'
+  );
+}
+
+function isLocalHostUrl(value: string): boolean {
   try {
-    const host = new URL(value).hostname;
-    return host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]';
+    return isLocalHostname(new URL(value).hostname);
   } catch {
-    return true; // an unparseable origin is not something to allow
+    return true; // an unparseable URL is not something to allow in production
   }
 }
 
-const GatewayEnvObjectSchema =BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
+function isLocalBroker(broker: string): boolean {
+  const trimmed = broker.trim();
+  if (!trimmed) return true;
+  // Support host:port and [::1]:port
+  try {
+    const parsed = new URL(trimmed.includes('://') ? trimmed : `tcp://${trimmed}`);
+    return isLocalHostname(parsed.hostname);
+  } catch {
+    return true;
+  }
+}
+
+function guardKafkaInProduction(
+  cfg: { NODE_ENV: string; KAFKA_BROKERS: string[] },
+  ctx: z.RefinementCtx,
+): void {
+  if (cfg.NODE_ENV !== 'production') return;
+  for (const broker of cfg.KAFKA_BROKERS) {
+    if (isLocalBroker(broker)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['KAFKA_BROKERS'],
+        message: `KAFKA_BROKERS entry "${broker}" must not point to localhost in production`,
+      });
+    }
+  }
+}
+
+function guardDatabaseInProduction(
+  cfg: { NODE_ENV: string; DATABASE_URL: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (cfg.NODE_ENV !== 'production') return;
+  if (cfg.DATABASE_URL === DEV_DEFAULTS.DATABASE_URL) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['DATABASE_URL'],
+      message: 'DATABASE_URL is still the development default; set a real database URL in production',
+    });
+    return;
+  }
+  if (isLocalHostUrl(cfg.DATABASE_URL)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['DATABASE_URL'],
+      message: 'DATABASE_URL must not point to localhost in production',
+    });
+  }
+}
+
+function guardRedisInProduction(
+  cfg: { NODE_ENV: string; REDIS_URL: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (cfg.NODE_ENV !== 'production') return;
+  if (cfg.REDIS_URL === DEV_DEFAULTS.REDIS_URL) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['REDIS_URL'],
+      message: 'REDIS_URL is still the development default; set a real Redis URL in production',
+    });
+    return;
+  }
+  if (isLocalHostUrl(cfg.REDIS_URL)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['REDIS_URL'],
+      message: 'REDIS_URL must not point to localhost in production',
+    });
+  }
+}
+
+const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   APP_BASE_URL: z.url().default('http://localhost:3000'),
   CORS_ALLOWED_ORIGINS: csvList.default(['http://localhost:5173', 'http://localhost:3000']),
@@ -93,8 +177,8 @@ const GatewayEnvObjectSchema =BaseEnvSchema.extend(KafkaEnvSchema.shape).extend(
   OIDC_SCOPES: z.string().min(1).default('openid profile email'),
   // Left unset => true in development (local Keycloak is plain http), false in production.
   OIDC_ALLOW_INSECURE: booleanFromEnv.optional(),
-  REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
-  DATABASE_URL: z.string().min(1).default('postgres://tracker:tracker@localhost:5432/tracker'),
+  REDIS_URL: z.string().min(1).default(DEV_DEFAULTS.REDIS_URL),
+  DATABASE_URL: z.string().min(1).default(DEV_DEFAULTS.DATABASE_URL),
   LOCATION_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.minIntervalMs),
   LOCATION_HEARTBEAT_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.heartbeatMs),
   LOCATION_STALE_FADE_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.staleFadeMs),
@@ -110,11 +194,17 @@ const GatewayEnvObjectSchema =BaseEnvSchema.extend(KafkaEnvSchema.shape).extend(
   // can still send what it queued.
   LOCATION_MAX_AGE_MS: z.coerce.number().int().positive().default(60_000),
   LOCATION_DEDUPE_TTL_SEC: z.coerce.number().int().positive().default(300),
+  // Plausibility check (plan 06/07): maximum implied speed (m/s) between consecutive updates.
+  LOCATION_MAX_SPEED_MPS: z.coerce.number().positive().max(1_000).default(300),
+  // TTL in seconds for `loc:last:<sub>` in Redis used by the plausibility check.
+  LOCATION_LAST_TTL_SEC: z.coerce.number().int().positive().default(60),
+  // Grace window (ms) after socket disconnect before checking `presence:sockets:<sub>` == 0.
+  LOCATION_DISCONNECT_GRACE_MS: z.coerce.number().int().nonnegative().default(5_000),
 });
 
 export const GatewayEnvSchema = GatewayEnvObjectSchema.superRefine((cfg, ctx) => {
   if (cfg.NODE_ENV !== 'production') return;
-  // Production must never run with secrets that are published in this repository.
+  // Production must never run with secrets or connection URLs published in this repository.
   for (const key of ['SESSION_SECRET', 'SESSION_ENCRYPTION_KEY', 'OIDC_CLIENT_SECRET'] as const) {
     if (cfg[key] === DEV_DEFAULTS[key]) {
       ctx.addIssue({
@@ -150,7 +240,7 @@ export const GatewayEnvSchema = GatewayEnvObjectSchema.superRefine((cfg, ctx) =>
   // No localhost or plain-http origins in production. The development default list contains
   // localhost, so CORS_ALLOWED_ORIGINS has to be set explicitly there.
   for (const origin of cfg.CORS_ALLOWED_ORIGINS) {
-    if (!isHttps(origin) || isLocalHost(origin)) {
+    if (!isHttps(origin) || isLocalHostUrl(origin)) {
       ctx.addIssue({
         code: 'custom',
         path: ['CORS_ALLOWED_ORIGINS'],
@@ -158,24 +248,39 @@ export const GatewayEnvSchema = GatewayEnvObjectSchema.superRefine((cfg, ctx) =>
       });
     }
   }
+  guardDatabaseInProduction(cfg, ctx);
+  guardRedisInProduction(cfg, ctx);
+  guardKafkaInProduction(cfg, ctx);
 }).transform((cfg) => ({
   ...cfg,
   INSTANCE_ID: cfg.INSTANCE_ID ?? (cfg.NODE_ENV === 'production' ? hostname() : 'gateway-1'),
   OIDC_ALLOW_INSECURE: cfg.OIDC_ALLOW_INSECURE ?? cfg.NODE_ENV !== 'production',
 }));
 
-export const HistoryWriterEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
-  DATABASE_URL: z.string().min(1).default('postgres://tracker:tracker@localhost:5432/tracker'),
-  DB_BATCH_MAX_SIZE: z.coerce.number().int().positive().max(5_000).default(500),
-  HISTORY_MIN_DISTANCE_M: z.coerce.number().nonnegative().default(10),
-  HISTORY_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
-});
+export const HistoryWriterEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
+  .extend({
+    DATABASE_URL: z.string().min(1).default(DEV_DEFAULTS.DATABASE_URL),
+    DB_BATCH_MAX_SIZE: z.coerce.number().int().positive().max(5_000).default(500),
+    HISTORY_MIN_DISTANCE_M: z.coerce.number().nonnegative().default(10),
+    HISTORY_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(30_000),
+  })
+  .superRefine((cfg, ctx) => {
+    guardDatabaseInProduction(cfg, ctx);
+    guardKafkaInProduction(cfg, ctx);
+  });
 
-export const PresenceProjectorEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
-  REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
-  LOCATION_STALE_AFTER_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.serverStaleMs),
-  LOCATION_STALE_SWEEP_MS: z.coerce.number().int().positive().default(5_000),
-});
+export const PresenceProjectorEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
+  .extend({
+    REDIS_URL: z.string().min(1).default(DEV_DEFAULTS.REDIS_URL),
+    LOCATION_STALE_AFTER_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.serverStaleMs),
+    LOCATION_STALE_SWEEP_MS: z.coerce.number().int().positive().default(5_000),
+    // TTL in seconds for `presence:user:<sub>` hash in Redis (plan 07: 35 s).
+    PRESENCE_USER_TTL_SEC: z.coerce.number().int().positive().default(35),
+  })
+  .superRefine((cfg, ctx) => {
+    guardRedisInProduction(cfg, ctx);
+    guardKafkaInProduction(cfg, ctx);
+  });
 
 export const SimulatorEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
   SIM_CENTER_LAT: z.coerce.number().min(-90).max(90).default(23.0225),

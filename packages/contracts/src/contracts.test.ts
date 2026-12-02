@@ -4,6 +4,7 @@ import {
   DEFAULT_TIMINGS,
   LocationUpdatedEventSchema,
   PresenceEventSchema,
+  haversineMeters,
 } from './index.js';
 
 const VALID_UUID = '550e8400-e29b-41d4-a716-446655440000';
@@ -105,9 +106,19 @@ describe('Kafka event schemas', () => {
       eventId: VALID_UUID,
       occurredAt: 1_764_000_030_000,
       userId: 'sub-alice-123',
-      reason: 'stale',
+      reason: 'disconnected',
     });
     expect(offline.success).toBe(true);
+
+    const stale = PresenceEventSchema.safeParse({
+      schemaVersion: 1,
+      type: 'presence.stale',
+      eventId: VALID_UUID,
+      occurredAt: 1_764_000_030_000,
+      userId: 'sub-alice-123',
+      lastSeenAt: 1_764_000_000_000,
+    });
+    expect(stale.success).toBe(true);
   });
 
   it('keeps plan timing constants consistent', () => {
@@ -115,5 +126,24 @@ describe('Kafka event schemas', () => {
     expect(DEFAULT_TIMINGS.staleFadeMs).toBe(25_000);
     expect(DEFAULT_TIMINGS.serverStaleMs).toBe(30_000);
     expect(DEFAULT_TIMINGS.clientRemoveMs).toBe(35_000);
+  });
+});
+
+describe('haversineMeters', () => {
+  it('returns 0 for identical coordinates', () => {
+    expect(haversineMeters({ lat: 23.0225, lng: 72.5714 }, { lat: 23.0225, lng: 72.5714 })).toBe(0);
+  });
+
+  it('computes ~111.195 km for 1 degree of latitude', () => {
+    const d = haversineMeters({ lat: 0, lng: 72 }, { lat: 1, lng: 72 });
+    expect(d).toBeGreaterThan(111_000);
+    expect(d).toBeLessThan(111_400);
+  });
+
+  it('is symmetric and accurate across the antimeridian', () => {
+    const a = { lat: 10, lng: 179.999 };
+    const b = { lat: 10, lng: -179.999 };
+    expect(haversineMeters(a, b)).toBeCloseTo(haversineMeters(b, a), 6);
+    expect(haversineMeters(a, b)).toBeLessThan(300);
   });
 });
