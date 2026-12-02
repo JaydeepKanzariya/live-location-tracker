@@ -214,4 +214,31 @@ describe('history routes (unit)', { timeout: 15_000 }, () => {
     });
     expect(res.statusCode).toBe(503);
   });
+
+  it('rejects ambiguous short numeric timestamps (epoch seconds) while accepting epoch ms and ISO-8601', async () => {
+    const { app, aliceSid } = await buildTestApp();
+    // 10-digit epoch seconds must be rejected rather than silently parsed as 1970.
+    const epochSeconds = await app.inject({
+      method: 'GET',
+      url: '/api/locations/history?from=1700000000&to=1700003600',
+      cookies: { sid: aliceSid },
+    });
+    expect(epochSeconds.statusCode).toBe(400);
+
+    // 13-digit epoch ms succeeds.
+    const epochMs = await app.inject({
+      method: 'GET',
+      url: `/api/locations/history?from=${NOW - 60_000}&to=${NOW}`,
+      cookies: { sid: aliceSid },
+    });
+    expect(epochMs.statusCode).toBe(200);
+
+    // ISO-8601 succeeds.
+    const iso = await app.inject({
+      method: 'GET',
+      url: `/api/locations/history?from=${encodeURIComponent(new Date(NOW - 60_000).toISOString())}&to=${encodeURIComponent(new Date(NOW).toISOString())}`,
+      cookies: { sid: aliceSid },
+    });
+    expect(iso.statusCode).toBe(200);
+  });
 });

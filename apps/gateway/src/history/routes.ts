@@ -44,10 +44,14 @@ export function parseWindowMs(spec: string): number | null {
 }
 
 function parseTimestamp(raw: string): Date | null {
+  // Accept epoch milliseconds (>= 12 digits) or ISO-8601 date strings; reject ambiguous short
+  // numerics like 10-digit epoch seconds that would otherwise silently parse as 1970.
   if (/^\d+$/.test(raw)) {
+    if (raw.length < 12) return null;
     const d = new Date(Number(raw));
     return Number.isNaN(d.getTime()) ? null : d;
   }
+  if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return null;
   const d = new Date(raw);
   return Number.isNaN(d.getTime()) ? null : d;
 }
