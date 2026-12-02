@@ -71,7 +71,11 @@ describe('@llt/kafka InMemoryEventBus', () => {
 
     for (let i = 1; i <= 5; i++) {
       for (const user of ['alice', 'bob', 'carol']) {
-        await bus.publish({ topic: TOPIC_NAMES.LOCATION_UPDATES, key: user, value: `${user}-${i}` });
+        await bus.publish({
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          key: user,
+          value: `${user}-${i}`,
+        });
       }
     }
 

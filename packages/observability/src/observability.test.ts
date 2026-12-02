@@ -13,7 +13,10 @@ describe('@llt/observability', () => {
     });
 
     const logger = createLogger({ service: 'test-service', level: 'info', destination });
-    logger.info({ lat: 23.0225, lng: 72.5714, userHash: hashUserId('alice-sub') }, 'location received');
+    logger.info(
+      { lat: 23.0225, lng: 72.5714, userHash: hashUserId('alice-sub') },
+      'location received',
+    );
 
     expect(lines).toHaveLength(1);
     const parsed = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;

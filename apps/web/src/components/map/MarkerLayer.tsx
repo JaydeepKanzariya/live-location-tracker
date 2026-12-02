@@ -539,7 +539,12 @@ export function MarkerLayer({ user, cameraRef }: MarkerLayerProps) {
       const pState = usePresenceStore.getState();
       const uiState = useUiStore.getState();
       syncSelf(pState.selfLocal, pState.settings.sendIntervalMs);
-      syncPeers(pState.peers, uiState.theme, uiState.selectedUserId, pState.settings.sendIntervalMs);
+      syncPeers(
+        pState.peers,
+        uiState.theme,
+        uiState.selectedUserId,
+        pState.settings.sendIntervalMs,
+      );
     };
 
     syncAll();

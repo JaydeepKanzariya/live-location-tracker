@@ -7,10 +7,7 @@ import { Toaster, toast } from 'sonner';
 import { AUTH_ME_QUERY_KEY } from '../api/auth.js';
 import { useEraseHistory, useLocationHistory } from '../api/history.js';
 import { useGeolocationStream } from '../hooks/useGeolocationStream.js';
-import {
-  getPrefersReducedMotion,
-  useIsPhoneViewport,
-} from '../hooks/usePrefersReducedMotion.js';
+import { getPrefersReducedMotion, useIsPhoneViewport } from '../hooks/usePrefersReducedMotion.js';
 import { useSocketBridge } from '../hooks/useSocketBridge.js';
 import { FollowCameraController } from '../lib/follow-camera.js';
 import { usePresenceStore } from '../store/usePresenceStore.js';

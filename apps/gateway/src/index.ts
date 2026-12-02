@@ -76,6 +76,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  logger.fatal({ err: err instanceof Error ? err.message : String(err) }, 'gateway failed to start');
+  logger.fatal(
+    { err: err instanceof Error ? err.message : String(err) },
+    'gateway failed to start',
+  );
   process.exit(1);
 });

@@ -65,12 +65,7 @@ export interface SelfEchoState {
 }
 
 export type ConnectionState =
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
-  | 'offline'
-  | 'draining';
+  'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'draining';
 
 /**
  * Diagnostic event shown in the collapsible Event Log.
@@ -107,7 +102,11 @@ export interface PresenceStoreState {
   recordOwnAck: (meta: { partition?: number; offset?: string; duplicate?: boolean }) => void;
   applySnapshot: (entries: PresenceEntry[], nowMs?: number) => void;
   applyBatch: (entries: PresenceEntry[], nowMs?: number) => void;
-  applyUserOffline: (userId: string, reason: PresenceOfflineReason, nowMs?: number) => PeerState | null;
+  applyUserOffline: (
+    userId: string,
+    reason: PresenceOfflineReason,
+    nowMs?: number,
+  ) => PeerState | null;
   sweepStale: (nowMs?: number) => { removedUserIds: string[]; markedUnconfirmed: boolean };
   pushDiagnostic: (event: Omit<DiagnosticEvent, 'id' | 'at'>, nowMs?: number) => void;
   reset: () => void;
@@ -214,7 +213,11 @@ export const usePresenceStore = create<PresenceStoreState>((set, get) => ({
       return {
         selfEcho: {
           ...state.selfEcho,
-          status: alreadyUnconfirmed ? 'unconfirmed' : state.selfEcho.status === 'confirmed' ? 'confirmed' : 'pending',
+          status: alreadyUnconfirmed
+            ? 'unconfirmed'
+            : state.selfEcho.status === 'confirmed'
+              ? 'confirmed'
+              : 'pending',
           unconfirmedSince,
           lastSentAt: nowMs,
           lastSentEventId: eventId,
@@ -269,9 +272,10 @@ export const usePresenceStore = create<PresenceStoreState>((set, get) => ({
         const trail =
           lastTrail && lastTrail.lat === entry.lat && lastTrail.lng === entry.lng
             ? prevTrail
-            : [...prevTrail, { lat: entry.lat, lng: entry.lng, receivedAt: entry.receivedAt }].slice(
-                -MAX_TRAIL_POINTS,
-              );
+            : [
+                ...prevTrail,
+                { lat: entry.lat, lng: entry.lng, receivedAt: entry.receivedAt },
+              ].slice(-MAX_TRAIL_POINTS);
         nextPeers[entry.userId] = {
           entry,
           localArrivedAt: nowMs,

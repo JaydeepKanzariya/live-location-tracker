@@ -94,7 +94,13 @@ function ipMatchesTrustedEntry(remoteIp: string, entry: string): boolean {
     const prefix = Number(prefixStr);
     const remoteInt = ipv4ToInt(normRemote);
     const baseInt = base ? ipv4ToInt(base) : null;
-    if (remoteInt !== null && baseInt !== null && Number.isInteger(prefix) && prefix >= 0 && prefix <= 32) {
+    if (
+      remoteInt !== null &&
+      baseInt !== null &&
+      Number.isInteger(prefix) &&
+      prefix >= 0 &&
+      prefix <= 32
+    ) {
       const mask = prefix === 0 ? 0 : (~0 << (32 - prefix)) >>> 0;
       return (remoteInt & mask) === (baseInt & mask);
     }

@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { buildAllowedOrigins, isAllowedOrigin, normalizeOrigin, safeReturnTo } from './origin.js';
 
 describe('origin helpers', () => {
-  const allowed = buildAllowedOrigins(['http://localhost:5173/', 'https://app.example.com'], 'http://localhost:3000/app');
+  const allowed = buildAllowedOrigins(
+    ['http://localhost:5173/', 'https://app.example.com'],
+    'http://localhost:3000/app',
+  );
 
   it('reduces URLs to scheme://host[:port]', () => {
     expect(normalizeOrigin('http://localhost:5173/some/path?x=1')).toBe('http://localhost:5173');

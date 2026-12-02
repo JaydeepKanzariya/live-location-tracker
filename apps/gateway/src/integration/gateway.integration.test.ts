@@ -72,7 +72,10 @@ describe('Phase 1 exit checks', () => {
       const s = await env.connected(pod, cookie);
       const before = recordsBefore();
 
-      expect(await sendUpdate(s, { userId: 'bob-sub' })).toEqual({ ok: false, code: 'INVALID_PAYLOAD' });
+      expect(await sendUpdate(s, { userId: 'bob-sub' })).toEqual({
+        ok: false,
+        code: 'INVALID_PAYLOAD',
+      });
       expect(recordsBefore()).toBe(before);
 
       expect(await sendUpdate(s)).toMatchObject({ ok: true, partition: expect.any(Number) });
@@ -142,7 +145,7 @@ describe('Phase 1 exit checks', () => {
       expect(recordsBefore() - before).toBe(3);
     });
 
-    it('RATE LIMIT: the bucket is shared by all of one user\'s sockets and tabs', async () => {
+    it("RATE LIMIT: the bucket is shared by all of one user's sockets and tabs", async () => {
       const cookie = await env.login(pod, 'frank');
       const [a, b] = await Promise.all([env.connected(pod, cookie), env.connected(pod, cookie)]);
       const results = [];
@@ -250,7 +253,10 @@ describe('Phase 1 exit checks', () => {
       expect(res.status).toBe(403);
       expect((await fetch(`${pod.baseUrl}/auth/me`, { headers: { cookie } })).status).toBe(200);
 
-      const noOrigin = await fetch(`${pod.baseUrl}/auth/logout`, { method: 'POST', headers: { cookie } });
+      const noOrigin = await fetch(`${pod.baseUrl}/auth/logout`, {
+        method: 'POST',
+        headers: { cookie },
+      });
       expect(noOrigin.status).toBe(403);
     });
   });
@@ -329,9 +335,12 @@ describe('Phase 1 exit checks', () => {
         // The literal text "%09" (encoded twice) stays an ordinary path on this site.
         ['/%09/evil.com', '/%09/evil.com'],
       ] as const) {
-        const start = await fetch(`${pod.baseUrl}/auth/login?returnTo=${encodeURIComponent(returnTo)}`, {
-          redirect: 'manual',
-        });
+        const start = await fetch(
+          `${pod.baseUrl}/auth/login?returnTo=${encodeURIComponent(returnTo)}`,
+          {
+            redirect: 'manual',
+          },
+        );
         const state = new URL(start.headers.get('location')!).searchParams.get('state')!;
         const cb = await fetch(`${pod.baseUrl}/auth/callback?code=quinn&state=${state}`, {
           redirect: 'manual',
@@ -344,7 +353,10 @@ describe('Phase 1 exit checks', () => {
 
   describe('[F6] broadcast', () => {
     it('an update from alice reaches bob, but not a socket that is not logged in', async () => {
-      const [aliceCookie, bobCookie] = await Promise.all([env.login(pod, 'rita'), env.login(pod, 'sam')]);
+      const [aliceCookie, bobCookie] = await Promise.all([
+        env.login(pod, 'rita'),
+        env.login(pod, 'sam'),
+      ]);
       const rita = await env.connected(pod, aliceCookie);
       const sam = await env.connected(pod, bobCookie);
       const stranger = env.socket(pod, {});
@@ -356,7 +368,12 @@ describe('Phase 1 exit checks', () => {
       await sendUpdate(rita, { lat: 12.5, lng: 77.5 });
       const entries = await batch;
       expect(entries).toHaveLength(1);
-      expect(entries[0]).toMatchObject({ userId: 'rita-sub', displayName: 'Rita', lat: 12.5, lng: 77.5 });
+      expect(entries[0]).toMatchObject({
+        userId: 'rita-sub',
+        displayName: 'Rita',
+        lat: 12.5,
+        lng: 77.5,
+      });
       await sleep(100);
     });
 
@@ -461,7 +478,9 @@ describe('production cookies', () => {
       .find((c) => c.startsWith('__Host-sid='))!;
 
     const allowed = env.socket(prod, { cookie: sid, origin: PROD_URL });
-    expect(((await once(allowed, 'session:ready')) as { user: { sub: string } }).user.sub).toBe('pat-sub');
+    expect(((await once(allowed, 'session:ready')) as { user: { sub: string } }).user.sub).toBe(
+      'pat-sub',
+    );
 
     const dev = env.socket(prod, { cookie: sid, origin: ORIGIN });
     await once(dev, 'connect_error');
@@ -524,7 +543,10 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
     );
     await env.redis.geoadd('presence:geo', 72.58, 23.03, 'erasee-sub');
     await env.redis.zadd('presence:lastseen', String(now - 1_000), 'erasee-sub');
-    await env.redis.hset('presence:user:erasee-sub', { userId: 'erasee-sub', receivedAt: String(now) });
+    await env.redis.hset('presence:user:erasee-sub', {
+      userId: 'erasee-sub',
+      receivedAt: String(now),
+    });
 
     const cookie = await env.login(erasePod, 'erasee');
     const res = await fetch(`${erasePod.baseUrl}/api/locations/history`, {
@@ -612,7 +634,10 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
 
       // 2. Now Zoe closes her only remaining tab and does NOT return -> offline after grace!
       const offlineReceived = new Promise<{ userId: string; reason: string }>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('timed out waiting for zoe-sub offline')), 3_000);
+        const timer = setTimeout(
+          () => reject(new Error('timed out waiting for zoe-sub offline')),
+          3_000,
+        );
         const handler = (evt: { userId: string; reason: string }) => {
           if (evt.userId === 'zoe-sub') {
             clearTimeout(timer);
@@ -724,9 +749,8 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
   it('SOCKET FAILED REGISTER: a failed registerSocket on connect does NOT call unregisterSocket or steal another live socket count', async () => {
     const inner = new RedisGatewayPresenceStore(env.redis, 60_000);
     let registerCalls = 0;
-    const unregisterSpy = vi.fn(
-      (userId: string, socketId: string, nowMs?: number) =>
-        inner.unregisterSocket(userId, socketId, nowMs),
+    const unregisterSpy = vi.fn((userId: string, socketId: string, nowMs?: number) =>
+      inner.unregisterSocket(userId, socketId, nowMs),
     );
     const flakyStore: GatewayPresenceStore = {
       getSnapshot: (nowMs, staleAfterMs) => inner.getSnapshot(nowMs, staleAfterMs),

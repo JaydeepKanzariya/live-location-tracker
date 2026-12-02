@@ -114,7 +114,9 @@ describe('real Keycloak login', () => {
 
     const me = await fetch(`${pod.baseUrl}/auth/me`, { headers: { cookie: sid } });
     expect(me.status).toBe(200);
-    const { user } = (await me.json()) as { user: { sub: string; displayName: string; email: string } };
+    const { user } = (await me.json()) as {
+      user: { sub: string; displayName: string; email: string };
+    };
     expect(user.displayName).toBe('Alice Rider');
     expect(user.email).toBe('alice@example.com');
     expect(user.sub).toMatch(/^[0-9a-f-]{36}$/); // Keycloak's stable user id
@@ -139,7 +141,10 @@ describe('real Keycloak login', () => {
       headers: { cookie: gwJar.header() },
     });
     gwJar.absorb(cb);
-    const sid = gwJar.header().split('; ').find((c) => c.startsWith('sid='))!;
+    const sid = gwJar
+      .header()
+      .split('; ')
+      .find((c) => c.startsWith('sid='))!;
 
     const socket = env.socket(pod, { cookie: sid });
     await once(socket, 'session:ready');
@@ -161,7 +166,10 @@ describe('real Keycloak login', () => {
     expect((await fetch(`${pod.baseUrl}/auth/me`, { headers: { cookie: sid } })).status).toBe(401);
 
     // Visit Keycloak's logout URL like the browser would.
-    const kcLogout = await fetch(redirectTo, { redirect: 'manual', headers: { cookie: kcJar.header() } });
+    const kcLogout = await fetch(redirectTo, {
+      redirect: 'manual',
+      headers: { cookie: kcJar.header() },
+    });
     kcJar.absorb(kcLogout);
     expect([200, 302]).toContain(kcLogout.status);
 
@@ -185,7 +193,10 @@ describe('real Kafka (idempotent producer via the configured driver)', () => {
       headers: { cookie: gwJar.header() },
     });
     gwJar.absorb(cb);
-    const sid = gwJar.header().split('; ').find((c) => c.startsWith('sid='))!;
+    const sid = gwJar
+      .header()
+      .split('; ')
+      .find((c) => c.startsWith('sid='))!;
     const socket = env.socket(pod, { cookie: sid });
     const ready = (await once(socket, 'session:ready')) as { user: { sub: string } };
     return { socket, sub: ready.user.sub };
@@ -197,7 +208,11 @@ describe('real Kafka (idempotent producer via the configured driver)', () => {
 
     const first = await sendUpdate(socket, { eventId });
     const second = await sendUpdate(socket, { eventId });
-    expect(first).toMatchObject({ ok: true, partition: expect.any(Number), offset: expect.any(String) });
+    expect(first).toMatchObject({
+      ok: true,
+      partition: expect.any(Number),
+      offset: expect.any(String),
+    });
     expect(second).toEqual({ ok: true, duplicate: true });
 
     await sleep(3_000); // let the recorder consumer catch up

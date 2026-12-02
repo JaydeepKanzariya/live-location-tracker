@@ -288,10 +288,16 @@ export function PresencePanelContent({
                 {initialsFromName(user.displayName)}
               </span>
               <div className="min-w-0 flex-1">
-                <p className="m-0 truncate text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                <p
+                  className="m-0 truncate text-[13px] font-semibold"
+                  style={{ color: 'var(--text)' }}
+                >
                   {user.displayName}
                 </p>
-                <p className="font-mono-tabular m-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                <p
+                  className="font-mono-tabular m-0 text-[11px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
                   {shortUserId(user.sub)} · {isSharing ? 'Broadcasting' : 'Not sharing'}
                 </p>
               </div>
@@ -389,7 +395,10 @@ export function PresencePanelContent({
             <p className="m-0 text-[13px] font-medium" style={{ color: 'var(--text)' }}>
               You&apos;re the first one here.
             </p>
-            <p className="mt-1 mb-0 text-[12px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            <p
+              className="mt-1 mb-0 text-[12px] leading-relaxed"
+              style={{ color: 'var(--text-muted)' }}
+            >
               Open a second window and sign in as another user to see live tracking.
             </p>
             <button
@@ -658,7 +667,12 @@ export function PresencePanelContent({
           onClick={() => setEventLogOpen(!eventLogOpen)}
           aria-expanded={eventLogOpen}
           className="flex w-full cursor-pointer items-center justify-between text-left"
-          style={{ background: 'transparent', border: 'none', padding: 0, color: 'var(--text-muted)' }}
+          style={{
+            background: 'transparent',
+            border: 'none',
+            padding: 0,
+            color: 'var(--text-muted)',
+          }}
         >
           <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em]">
             <Terminal size={13} strokeWidth={1.5} aria-hidden="true" />

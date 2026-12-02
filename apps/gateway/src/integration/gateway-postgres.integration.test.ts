@@ -118,7 +118,9 @@ describe('gateway Postgres integration (users upsert + history API + erasure mar
     expect(rangeJson.properties.count).toBe(1);
 
     // Right-to-erasure deletes ONLY Alice's rows and sets `users.erased_at`
-    const dbNowBefore = (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now.getTime();
+    const dbNowBefore = (
+      await pool.query<{ now: Date }>('SELECT now() AS now')
+    ).rows[0]!.now.getTime();
     const delRes = await fetch(`${pod.baseUrl}/api/locations/history`, {
       method: 'DELETE',
       headers: { cookie: aliceCookie, origin: ORIGIN },
@@ -134,7 +136,9 @@ describe('gateway Postgres integration (users upsert + history API + erasure mar
       ['alice-sub'],
     );
     const erasedAtMs = erasedRow.rows[0]!.erased_at!.getTime();
-    const dbNowAfter = (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now.getTime();
+    const dbNowAfter = (
+      await pool.query<{ now: Date }>('SELECT now() AS now')
+    ).rows[0]!.now.getTime();
     expect(erasedAtMs).toBeGreaterThanOrEqual(dbNowBefore);
     expect(erasedAtMs).toBeLessThanOrEqual(dbNowAfter);
     expect(PostgresGatewayDatabase.prototype.deleteUserHistory.length).toBe(1);

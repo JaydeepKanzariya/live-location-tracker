@@ -207,8 +207,7 @@ export class SignalSocketClient {
   private scheduleReconnect(rateLimited: boolean, explicitDelayMs?: number): void {
     if (this.stopped) return;
     this.clearReconnectTimer();
-    const delayMs =
-      explicitDelayMs ?? computeReconnectDelayMs(this.reconnectAttempt, rateLimited);
+    const delayMs = explicitDelayMs ?? computeReconnectDelayMs(this.reconnectAttempt, rateLimited);
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;

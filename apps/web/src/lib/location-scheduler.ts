@@ -9,7 +9,13 @@ import type { SelfLocalFix } from '../store/usePresenceStore.js';
 export const MIN_MOVEMENT_METERS = 3;
 
 export interface AckReaction {
-  kind: 'accepted' | 'duplicate' | 'rate_limited' | 'invalid_payload' | 'session_expired' | 'unavailable';
+  kind:
+    | 'accepted'
+    | 'duplicate'
+    | 'rate_limited'
+    | 'invalid_payload'
+    | 'session_expired'
+    | 'unavailable';
   partition?: number;
   offset?: string;
   retryAfterMs?: number;

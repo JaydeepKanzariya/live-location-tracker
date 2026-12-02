@@ -87,7 +87,10 @@ export function AvatarStackPanel(props: AvatarStackPanelProps) {
               )}
             </div>
 
-            <span className="font-mono-tabular text-[12px] font-medium" style={{ color: 'var(--text)' }}>
+            <span
+              className="font-mono-tabular text-[12px] font-medium"
+              style={{ color: 'var(--text)' }}
+            >
               {totalLive === 0
                 ? '0 live'
                 : otherPeers.length === 0

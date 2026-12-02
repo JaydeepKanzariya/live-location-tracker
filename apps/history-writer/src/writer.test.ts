@@ -287,9 +287,9 @@ describe('HistoryWriter (unit)', () => {
   });
 
   it('[A4] statement, lock and client query timeouts are transient: the writer pauses, backs off, retries and commits', async () => {
-    expect(isPermanentDbError(Object.assign(new Error('canceling statement'), { code: '57014' }))).toBe(
-      false,
-    );
+    expect(
+      isPermanentDbError(Object.assign(new Error('canceling statement'), { code: '57014' })),
+    ).toBe(false);
     expect(isPermanentDbError(Object.assign(new Error('lock timeout'), { code: '55P03' }))).toBe(
       false,
     );

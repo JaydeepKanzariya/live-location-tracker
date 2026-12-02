@@ -423,18 +423,20 @@ describe('Phase 2 full-stack pipelines, 60 s DB outage, and Kafka UI lag', () =>
         await once(aliceSock, 'session:ready', 10_000);
         await once(bobSock, 'session:ready', 10_000);
 
-        const offlinePromise = new Promise<{ userId: string; reason: string }>((resolve, reject) => {
-          const timer = setTimeout(
-            () => reject(new Error('timed out waiting for user:offline(stale)')),
-            15_000,
-          );
-          bobSock.on('user:offline', (evt) => {
-            if (evt.userId === alice.user.sub && evt.reason === 'stale') {
-              clearTimeout(timer);
-              resolve(evt);
-            }
-          });
-        });
+        const offlinePromise = new Promise<{ userId: string; reason: string }>(
+          (resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error('timed out waiting for user:offline(stale)')),
+              15_000,
+            );
+            bobSock.on('user:offline', (evt) => {
+              if (evt.userId === alice.user.sub && evt.reason === 'stale') {
+                clearTimeout(timer);
+                resolve(evt);
+              }
+            });
+          },
+        );
 
         // Alice sends one fresh fix and then goes completely silent.
         const ack = await sendUpdate(aliceSock, { lat: 23.0225, lng: 72.5714 });

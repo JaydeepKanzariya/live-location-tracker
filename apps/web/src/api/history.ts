@@ -92,7 +92,10 @@ export function useLocationHistory(options: {
     staleTime: 15_000,
     refetchOnWindowFocus: false,
     retry: (failureCount, err) => {
-      if (err instanceof HttpStatusError && (err.status === 401 || err.status === 403 || err.status === 429)) {
+      if (
+        err instanceof HttpStatusError &&
+        (err.status === 401 || err.status === 403 || err.status === 429)
+      ) {
         return false;
       }
       return failureCount < 1;

@@ -11,12 +11,7 @@ import { usePresenceStore, type SelfLocalFix } from '../store/usePresenceStore.j
 import { useUiStore } from '../store/useUiStore.js';
 
 export type GeoPermissionState =
-  | 'unknown'
-  | 'prompt'
-  | 'granted'
-  | 'denied'
-  | 'unavailable'
-  | 'timeout';
+  'unknown' | 'prompt' | 'granted' | 'denied' | 'unavailable' | 'timeout';
 
 export interface GeolocationStreamController {
   permission: GeoPermissionState;
@@ -80,7 +75,10 @@ export function useGeolocationStream(params: {
           break;
         case 'unavailable':
           if (reaction.message) toast.warning(reaction.message);
-          store.pushDiagnostic({ kind: 'system', summary: reaction.message ?? 'Pipeline unavailable' });
+          store.pushDiagnostic({
+            kind: 'system',
+            summary: reaction.message ?? 'Pipeline unavailable',
+          });
           break;
         case 'session_expired':
           stopWatchers();
@@ -121,7 +119,11 @@ export function useGeolocationStream(params: {
     let permStatus: PermissionStatus | null = null;
     const onChange = () => {
       if (cancelled || !permStatus) return;
-      if (permStatus.state === 'granted' || permStatus.state === 'denied' || permStatus.state === 'prompt') {
+      if (
+        permStatus.state === 'granted' ||
+        permStatus.state === 'denied' ||
+        permStatus.state === 'prompt'
+      ) {
         setPermission(permStatus.state);
       }
     };

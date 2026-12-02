@@ -4,12 +4,7 @@ import * as Switch from '@radix-ui/react-switch';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { AlertTriangle, CheckCircle2, Command, LogOut, Radio } from 'lucide-react';
 import { motion } from 'motion/react';
-import {
-  formatAccuracy,
-  formatSpeedKmh,
-  initialsFromName,
-  shortUserId,
-} from '../../lib/geo.js';
+import { formatAccuracy, formatSpeedKmh, initialsFromName, shortUserId } from '../../lib/geo.js';
 import { usePresenceStore } from '../../store/usePresenceStore.js';
 import { useUiStore } from '../../store/useUiStore.js';
 
@@ -22,12 +17,7 @@ export interface StatusIslandProps {
 
 const HUD_SPRING = { type: 'spring' as const, stiffness: 380, damping: 30 };
 
-export function StatusIsland({
-  user,
-  acquiringGps,
-  isPhone,
-  onToggleSharing,
-}: StatusIslandProps) {
+export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: StatusIslandProps) {
   const connectionState = usePresenceStore((s) => s.connectionState);
   const isSharing = usePresenceStore((s) => s.isSharing);
   const selfLocal = usePresenceStore((s) => s.selfLocal);
@@ -78,7 +68,10 @@ export function StatusIsland({
             style={{ backgroundColor: connectionMeta.dotColor }}
             aria-hidden="true"
           />
-          <span className="text-[12px] font-medium whitespace-nowrap" style={{ color: 'var(--text)' }}>
+          <span
+            className="text-[12px] font-medium whitespace-nowrap"
+            style={{ color: 'var(--text)' }}
+          >
             {acquiringGps ? 'Acquiring GPS' : connectionMeta.label}
           </span>
         </div>
@@ -256,11 +249,17 @@ export function StatusIsland({
               className="signal-solid signal-noise z-[700] w-[240px] rounded-2xl p-2"
             >
               <div className="px-2.5 py-2">
-                <p className="m-0 truncate text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                <p
+                  className="m-0 truncate text-[13px] font-semibold"
+                  style={{ color: 'var(--text)' }}
+                >
                   {user.displayName}
                 </p>
                 {user.email && (
-                  <p className="mt-0.5 mb-0 truncate text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  <p
+                    className="mt-0.5 mb-0 truncate text-[12px]"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
                     {user.email}
                   </p>
                 )}

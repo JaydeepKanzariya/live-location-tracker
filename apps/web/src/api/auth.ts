@@ -26,12 +26,13 @@ export const LOGIN_ERROR_MESSAGES: Record<string, { title: string; detail: strin
   },
   login_expired: {
     title: 'Sign-in session expired',
-    detail:
-      'Your sign-in attempt timed out before finishing. Start a fresh sign-in below.',
+    detail: 'Your sign-in attempt timed out before finishing. Start a fresh sign-in below.',
   },
 };
 
-export function parseLoginErrorFromSearch(search: string): { code: string; title: string; detail: string } | null {
+export function parseLoginErrorFromSearch(
+  search: string,
+): { code: string; title: string; detail: string } | null {
   const params = new URLSearchParams(search);
   const code = params.get('error');
   if (!code) return null;
@@ -97,7 +98,10 @@ export function useMe(): UseQueryResult<SessionUser | null, Error> {
     refetchOnReconnect: false,
     refetchOnMount: false,
     retry: (failureCount, error) => {
-      if (error instanceof HttpStatusError && (error.status === 401 || error.status === 403 || error.status === 429)) {
+      if (
+        error instanceof HttpStatusError &&
+        (error.status === 401 || error.status === 403 || error.status === 429)
+      ) {
         return false;
       }
       return failureCount < 1;

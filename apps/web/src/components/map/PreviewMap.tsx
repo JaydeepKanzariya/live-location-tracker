@@ -21,13 +21,62 @@ function LoginPreviewDots() {
 
   useEffect(() => {
     const specs = [
-      { lat: DEFAULT_CENTER[0] + 0.004, lng: DEFAULT_CENTER[1] + 0.009, r: 0.0022, speed: 0.00022, phase: 0.2, hue: PEER_HUES[0]! },
-      { lat: DEFAULT_CENTER[0] - 0.003, lng: DEFAULT_CENTER[1] + 0.012, r: 0.0018, speed: 0.00018, phase: 1.4, hue: PEER_HUES[1]! },
-      { lat: DEFAULT_CENTER[0] + 0.006, lng: DEFAULT_CENTER[1] + 0.002, r: 0.0025, speed: 0.00016, phase: 2.6, hue: PEER_HUES[2]! },
-      { lat: DEFAULT_CENTER[0] - 0.005, lng: DEFAULT_CENTER[1] + 0.005, r: 0.002, speed: 0.00021, phase: 3.8, hue: PEER_HUES[3]! },
-      { lat: DEFAULT_CENTER[0] + 0.001, lng: DEFAULT_CENTER[1] + 0.015, r: 0.0016, speed: 0.00019, phase: 4.5, hue: PEER_HUES[4]! },
-      { lat: DEFAULT_CENTER[0] - 0.001, lng: DEFAULT_CENTER[1] - 0.004, r: 0.0021, speed: 0.00017, phase: 5.1, hue: PEER_HUES[5]! },
-      { lat: DEFAULT_CENTER[0] + 0.007, lng: DEFAULT_CENTER[1] + 0.013, r: 0.0015, speed: 0.00023, phase: 0.9, hue: PEER_HUES[6]! },
+      {
+        lat: DEFAULT_CENTER[0] + 0.004,
+        lng: DEFAULT_CENTER[1] + 0.009,
+        r: 0.0022,
+        speed: 0.00022,
+        phase: 0.2,
+        hue: PEER_HUES[0]!,
+      },
+      {
+        lat: DEFAULT_CENTER[0] - 0.003,
+        lng: DEFAULT_CENTER[1] + 0.012,
+        r: 0.0018,
+        speed: 0.00018,
+        phase: 1.4,
+        hue: PEER_HUES[1]!,
+      },
+      {
+        lat: DEFAULT_CENTER[0] + 0.006,
+        lng: DEFAULT_CENTER[1] + 0.002,
+        r: 0.0025,
+        speed: 0.00016,
+        phase: 2.6,
+        hue: PEER_HUES[2]!,
+      },
+      {
+        lat: DEFAULT_CENTER[0] - 0.005,
+        lng: DEFAULT_CENTER[1] + 0.005,
+        r: 0.002,
+        speed: 0.00021,
+        phase: 3.8,
+        hue: PEER_HUES[3]!,
+      },
+      {
+        lat: DEFAULT_CENTER[0] + 0.001,
+        lng: DEFAULT_CENTER[1] + 0.015,
+        r: 0.0016,
+        speed: 0.00019,
+        phase: 4.5,
+        hue: PEER_HUES[4]!,
+      },
+      {
+        lat: DEFAULT_CENTER[0] - 0.001,
+        lng: DEFAULT_CENTER[1] - 0.004,
+        r: 0.0021,
+        speed: 0.00017,
+        phase: 5.1,
+        hue: PEER_HUES[5]!,
+      },
+      {
+        lat: DEFAULT_CENTER[0] + 0.007,
+        lng: DEFAULT_CENTER[1] + 0.013,
+        r: 0.0015,
+        speed: 0.00023,
+        phase: 0.9,
+        hue: PEER_HUES[6]!,
+      },
     ];
 
     const markers = specs.map((s) =>

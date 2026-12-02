@@ -243,7 +243,12 @@ describe('presence-projector integration (real Redis)', () => {
     await projector.start();
 
     // The gateway erase path wrote this tombstone at the DB erase time (BASE_NOW + 9_000).
-    await redis.set(`${PRESENCE_KEYS.OFFLINE_PREFIX}alice-sub`, String(BASE_NOW + 9_000), 'EX', 120);
+    await redis.set(
+      `${PRESENCE_KEYS.OFFLINE_PREFIX}alice-sub`,
+      String(BASE_NOW + 9_000),
+      'EX',
+      120,
+    );
 
     // A pre-erase event (receivedAt before the erase time) is still lagging in Kafka.
     await bus.publish({

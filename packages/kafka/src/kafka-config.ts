@@ -95,7 +95,9 @@ export function makeKafkaJsCommit(
  * Commit for the Confluent driver. With enable.auto.commit=false, the Confluent client's
  * commitOffsetsIfNecessary() commits every offset stored by resolveOffset() (it already adds +1).
  */
-export function makeConfluentCommit(payload: BatchCommitPayload): (offset: string) => Promise<void> {
+export function makeConfluentCommit(
+  payload: BatchCommitPayload,
+): (offset: string) => Promise<void> {
   return async (offset: string) => {
     payload.resolveOffset(offset);
     await payload.commitOffsetsIfNecessary();
@@ -107,12 +109,15 @@ export function makeConfluentCommit(payload: BatchCommitPayload): (offset: strin
  * browser its update was stored somewhere it wasn't, so a missing result is an error instead.
  */
 export function toPublishResult(
-  first: { partition?: number | null; baseOffset?: string | null; offset?: string | null } | undefined,
+  first:
+    { partition?: number | null; baseOffset?: string | null; offset?: string | null } | undefined,
   topic: string,
 ): { partition: number; offset: string } {
   const offset = first?.baseOffset ?? first?.offset ?? null;
   if (!first || typeof first.partition !== 'number' || first.partition < 0 || offset === null) {
-    throw new Error(`Kafka send to "${topic}" returned no partition/offset; treating as not stored.`);
+    throw new Error(
+      `Kafka send to "${topic}" returned no partition/offset; treating as not stored.`,
+    );
   }
   return { partition: first.partition, offset };
 }

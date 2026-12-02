@@ -1,12 +1,5 @@
 import * as Tooltip from '@radix-ui/react-tooltip';
-import {
-  Command,
-  Crosshair,
-  History,
-  Moon,
-  Route,
-  Sun,
-} from 'lucide-react';
+import { Command, Crosshair, History, Moon, Route, Sun } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { usePresenceStore } from '../../store/usePresenceStore.js';
 import { useUiStore } from '../../store/useUiStore.js';

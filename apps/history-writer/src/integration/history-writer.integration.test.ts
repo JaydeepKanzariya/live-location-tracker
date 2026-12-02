@@ -352,9 +352,7 @@ describe('history-writer integration (TimescaleDB + PostGIS)', () => {
       }
     };
 
-    const dbNowMs = (
-      await pool.query<{ now: Date }>('SELECT now() AS now')
-    ).rows[0]!.now.getTime();
+    const dbNowMs = (await pool.query<{ now: Date }>('SELECT now() AS now')).rows[0]!.now.getTime();
 
     // --- Interleaving 1: writeBatch locks users FOR SHARE first; concurrent erase starts right before INSERT ---
     await pool.query(

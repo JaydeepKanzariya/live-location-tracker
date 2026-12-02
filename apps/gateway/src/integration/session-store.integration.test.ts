@@ -22,7 +22,11 @@ const record = { user, idToken: 'idt', refreshTokenEnc: 'enc' };
 
 describe('RedisSessionStore (real Redis)', () => {
   it('creates, reads and destroys a session', async () => {
-    const store = new RedisSessionStore(redis, { idleTtlMs: 60_000, maxAgeMs: 600_000, secret: 's' });
+    const store = new RedisSessionStore(redis, {
+      idleTtlMs: 60_000,
+      maxAgeMs: 600_000,
+      secret: 's',
+    });
     const id = await store.create(record);
     expect((await store.get(id))?.user).toEqual(user);
     await store.destroy(id);
@@ -30,7 +34,11 @@ describe('RedisSessionStore (real Redis)', () => {
   });
 
   it('never stores the raw session id in a Redis key', async () => {
-    const store = new RedisSessionStore(redis, { idleTtlMs: 60_000, maxAgeMs: 600_000, secret: 's' });
+    const store = new RedisSessionStore(redis, {
+      idleTtlMs: 60_000,
+      maxAgeMs: 600_000,
+      secret: 's',
+    });
     const id = await store.create(record);
     const keys = await redis.keys('sess:*');
     expect(keys.some((k) => k.includes(id))).toBe(false);
@@ -38,7 +46,11 @@ describe('RedisSessionStore (real Redis)', () => {
   });
 
   it('slides the idle timeout on get() but not on peek()', async () => {
-    const store = new RedisSessionStore(redis, { idleTtlMs: 2_000, maxAgeMs: 600_000, secret: 's' });
+    const store = new RedisSessionStore(redis, {
+      idleTtlMs: 2_000,
+      maxAgeMs: 600_000,
+      secret: 's',
+    });
     const id = await store.create(record);
     const key = `sess:${store.roomId(id)}`;
     await redis.pexpire(key, 300); // pretend it has been idle for a while
@@ -67,16 +79,28 @@ describe('RedisSessionStore (real Redis)', () => {
   });
 
   it('treats a corrupt entry as logged out', async () => {
-    const store = new RedisSessionStore(redis, { idleTtlMs: 60_000, maxAgeMs: 600_000, secret: 's' });
+    const store = new RedisSessionStore(redis, {
+      idleTtlMs: 60_000,
+      maxAgeMs: 600_000,
+      secret: 's',
+    });
     const id = await store.create(record);
     await redis.set(`sess:${store.roomId(id)}`, '{not json');
     expect(await store.get(id)).toBeNull();
   });
 
   it('pending logins can be read exactly once', async () => {
-    const store = new RedisSessionStore(redis, { idleTtlMs: 60_000, maxAgeMs: 600_000, secret: 's' });
+    const store = new RedisSessionStore(redis, {
+      idleTtlMs: 60_000,
+      maxAgeMs: 600_000,
+      secret: 's',
+    });
     await store.savePending('state-1', { codeVerifier: 'v', nonce: 'n', returnTo: '/x' });
-    expect(await store.takePending('state-1')).toEqual({ codeVerifier: 'v', nonce: 'n', returnTo: '/x' });
+    expect(await store.takePending('state-1')).toEqual({
+      codeVerifier: 'v',
+      nonce: 'n',
+      returnTo: '/x',
+    });
     expect(await store.takePending('state-1')).toBeNull();
     expect(await store.takePending('never-saved')).toBeNull();
   });
@@ -150,7 +174,11 @@ describe('RedisDedupeStore (real Redis)', () => {
 
 describe('RedisRateLimiter (real Redis)', () => {
   it('matches the pure token-bucket maths: burst of 3, then a retry time close to 1 s', async () => {
-    const limiter = new RedisRateLimiter(redis, { refillPerSec: 1, burst: 3 }, `rl:test:${Date.now()}:`);
+    const limiter = new RedisRateLimiter(
+      redis,
+      { refillPerSec: 1, burst: 3 },
+      `rl:test:${Date.now()}:`,
+    );
     const results = [];
     for (let i = 0; i < 4; i++) results.push(await limiter.take('u'));
     expect(results.map((r) => r.allowed)).toEqual([true, true, true, false]);
@@ -160,13 +188,21 @@ describe('RedisRateLimiter (real Redis)', () => {
   });
 
   it('is atomic: 50 concurrent takes let through exactly the burst', async () => {
-    const limiter = new RedisRateLimiter(redis, { refillPerSec: 0.001, burst: 5 }, `rl:race:${Date.now()}:`);
+    const limiter = new RedisRateLimiter(
+      redis,
+      { refillPerSec: 0.001, burst: 5 },
+      `rl:race:${Date.now()}:`,
+    );
     const results = await Promise.all(Array.from({ length: 50 }, () => limiter.take('u')));
     expect(results.filter((r) => r.allowed)).toHaveLength(5);
   });
 
   it('refills over real time', async () => {
-    const limiter = new RedisRateLimiter(redis, { refillPerSec: 5, burst: 1 }, `rl:refill:${Date.now()}:`);
+    const limiter = new RedisRateLimiter(
+      redis,
+      { refillPerSec: 5, burst: 1 },
+      `rl:refill:${Date.now()}:`,
+    );
     expect((await limiter.take('u')).allowed).toBe(true);
     expect((await limiter.take('u')).allowed).toBe(false);
     await new Promise((r) => setTimeout(r, 400)); // 5/s -> 2 tokens worth, capped at 1
@@ -174,7 +210,11 @@ describe('RedisRateLimiter (real Redis)', () => {
   });
 
   it('keeps separate buckets per user', async () => {
-    const limiter = new RedisRateLimiter(redis, { refillPerSec: 0.001, burst: 1 }, `rl:sep:${Date.now()}:`);
+    const limiter = new RedisRateLimiter(
+      redis,
+      { refillPerSec: 0.001, burst: 1 },
+      `rl:sep:${Date.now()}:`,
+    );
     expect((await limiter.take('a')).allowed).toBe(true);
     expect((await limiter.take('a')).allowed).toBe(false);
     expect((await limiter.take('b')).allowed).toBe(true);

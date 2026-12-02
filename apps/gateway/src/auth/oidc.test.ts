@@ -3,7 +3,9 @@ import { userFromClaims } from './oidc.js';
 
 describe('userFromClaims', () => {
   it('uses sub as the id and prefers name, then preferred_username, then email', () => {
-    expect(userFromClaims({ sub: 's1', name: 'Alice A', preferred_username: 'alice', email: 'a@x.com' })).toEqual({
+    expect(
+      userFromClaims({ sub: 's1', name: 'Alice A', preferred_username: 'alice', email: 'a@x.com' }),
+    ).toEqual({
       sub: 's1',
       displayName: 'Alice A',
       email: 'a@x.com',
@@ -14,7 +16,9 @@ describe('userFromClaims', () => {
   });
 
   it('ignores blank and non-string claims', () => {
-    expect(userFromClaims({ sub: 's1', name: '   ', preferred_username: 7 }).displayName).toBe('s1');
+    expect(userFromClaims({ sub: 's1', name: '   ', preferred_username: 7 }).displayName).toBe(
+      's1',
+    );
   });
 
   it('truncates very long names to the contract limit of 80', () => {

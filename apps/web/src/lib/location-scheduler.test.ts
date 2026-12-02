@@ -1,6 +1,10 @@
 import type { ClientLocationUpdate, SessionSettings } from '@llt/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { interpretLocationAck, LocationSendScheduler, type AckReaction } from './location-scheduler.js';
+import {
+  interpretLocationAck,
+  LocationSendScheduler,
+  type AckReaction,
+} from './location-scheduler.js';
 import type { SelfLocalFix } from '../store/usePresenceStore.js';
 
 const DEFAULT_SETTINGS: SessionSettings = {
@@ -117,8 +121,12 @@ describe('LocationSendScheduler', () => {
       offset: '99',
     });
     expect(interpretLocationAck({ ok: true, duplicate: true })).toEqual({ kind: 'duplicate' });
-    expect(interpretLocationAck({ ok: false, code: 'INVALID_PAYLOAD' }).kind).toBe('invalid_payload');
-    expect(interpretLocationAck({ ok: false, code: 'UNAVAILABLE', retryAfterMs: 4_000 })).toMatchObject({
+    expect(interpretLocationAck({ ok: false, code: 'INVALID_PAYLOAD' }).kind).toBe(
+      'invalid_payload',
+    );
+    expect(
+      interpretLocationAck({ ok: false, code: 'UNAVAILABLE', retryAfterMs: 4_000 }),
+    ).toMatchObject({
       kind: 'unavailable',
       retryAfterMs: 4_000,
     });
