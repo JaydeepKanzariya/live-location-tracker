@@ -29,7 +29,8 @@
     "v1:infra:up": "docker compose -f infra/compose/docker-compose.yml up -d",
     "v1:infra:down": "docker compose -f infra/compose/docker-compose.yml down",
     "v1:infra:smoke": "bash infra/compose/smoke-test.sh",
-    "v1:db:migrate": "npm run migrate -w @llt/history-writer"
+    "v1:db:migrate": "npm run migrate -w @llt/history-writer",
+    "test:e2e": "playwright test --config apps/web/playwright.config.ts"
   },
   "dependencies": {
     "express": "^5.1.0",

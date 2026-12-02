@@ -8,6 +8,8 @@ export default tseslint.config(
       '**/node_modules/**',
       '**/.turbo/**',
       '**/coverage/**',
+      '**/playwright-report/**',
+      '**/test-results/**',
       // Existing v0 JS prototype stays untouched until owner approves moving to legacy/
       'src/**',
       'public/**',
