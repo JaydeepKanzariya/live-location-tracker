@@ -1,5 +1,5 @@
 import { TOPIC_NAMES, type LocationUpdatedEvent } from '@llt/contracts';
-import { InMemoryEventBus } from '@llt/kafka';
+import { InMemoryEventBus, type BatchContext, type ConsumedMessage } from '@llt/kafka';
 import { createLogger } from '@llt/observability';
 import { describe, expect, it, vi } from 'vitest';
 import type { KeptPoint, WritePlan } from './planner.js';
@@ -23,12 +23,24 @@ function validEvent(overrides: Partial<LocationUpdatedEvent> = {}): LocationUpda
   };
 }
 
+const insertedIds = (plan: WritePlan): Set<string> =>
+  new Set(plan.historyRows.map((r) => r.eventId));
+
 class FakeRepo implements HistoryRepository {
   writes: WritePlan[] = [];
+  /** When set, simulates the DB filtering rows (e.g. erased) so they are NOT actually inserted. */
+  insertedOverride: Set<string> | undefined;
   failNext = 0;
 
+  erasedAt = new Map<string, number>();
+  lastKept = new Map<string, KeptPoint>();
+
   async getLastKeptForUsers(): Promise<Map<string, KeptPoint>> {
-    return new Map();
+    return new Map(this.lastKept);
+  }
+
+  async getErasedAtForUsers(): Promise<Map<string, number>> {
+    return new Map(this.erasedAt);
   }
 
   async writeBatch(plan: WritePlan): Promise<WriteBatchResult> {
@@ -40,6 +52,7 @@ class FakeRepo implements HistoryRepository {
     return {
       historyInserted: plan.historyRows.length,
       latestUpserted: plan.latestRows.length,
+      insertedEventIds: this.insertedOverride ?? insertedIds(plan),
     };
   }
 }
@@ -52,9 +65,14 @@ describe('HistoryWriter (unit)', () => {
 
     const repo: HistoryRepository = {
       getLastKeptForUsers: async () => new Map(),
+      getErasedAtForUsers: async () => new Map(),
       writeBatch: async (plan) => {
         order.push('db-commit');
-        return { historyInserted: plan.historyRows.length, latestUpserted: plan.latestRows.length };
+        return {
+          historyInserted: plan.historyRows.length,
+          latestUpserted: plan.latestRows.length,
+          insertedEventIds: insertedIds(plan),
+        };
       },
     };
 
@@ -184,6 +202,253 @@ describe('HistoryWriter (unit)', () => {
     expect(repo.writes).toHaveLength(1);
   });
 
+  it('[A2] after an erase, a nearby point within 30 s is stored because the stale downsampling state is dropped', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const repo = new FakeRepo();
+    const writer = new HistoryWriter({
+      bus,
+      repo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+    const msg = (offset: string, receivedAt: number): ConsumedMessage => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      offset,
+      key: 'alice-sub',
+      value: JSON.stringify(validEvent({ receivedAt })),
+      headers: {},
+      timestamp: String(receivedAt),
+    });
+    const batchOf = (messages: ConsumedMessage[]): BatchContext => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages,
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+
+    await writer.handleBatch(batchOf([msg('1', NOW)]));
+    expect(repo.writes).toHaveLength(1);
+    expect(repo.writes[0]!.historyRows).toHaveLength(1);
+
+    // DELETE /api/locations/history: erased_at (DB clock) is newer than the cached last-kept point.
+    repo.erasedAt.set('alice-sub', NOW + 1_000);
+
+    // Same position, 5 s later: without the fix it is downsampled against the pre-erase point.
+    await writer.handleBatch(batchOf([msg('2', NOW + 5_000)]));
+    expect(repo.writes).toHaveLength(2);
+    expect(repo.writes[1]!.historyRows).toHaveLength(1);
+  });
+
+  it('[A2] user state advances only from rows actually inserted, not from rows the DB filtered out', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const repo = new FakeRepo();
+    const writer = new HistoryWriter({
+      bus,
+      repo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+    const msg = (offset: string, receivedAt: number): ConsumedMessage => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      offset,
+      key: 'alice-sub',
+      value: JSON.stringify(validEvent({ receivedAt })),
+      headers: {},
+      timestamp: String(receivedAt),
+    });
+    const batchOf = (messages: ConsumedMessage[]): BatchContext => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages,
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+
+    // The planner keeps the point but the DB filters it (erased in the meantime): nothing inserted.
+    repo.insertedOverride = new Set();
+    await writer.handleBatch(batchOf([msg('1', NOW)]));
+    repo.insertedOverride = undefined;
+
+    await writer.handleBatch(batchOf([msg('2', NOW + 5_000)]));
+    expect(repo.writes[1]!.historyRows).toHaveLength(1);
+  });
+
+  it('[A4] statement, lock and client query timeouts are transient: the writer pauses, backs off, retries and commits', async () => {
+    expect(isPermanentDbError(Object.assign(new Error('canceling statement'), { code: '57014' }))).toBe(
+      false,
+    );
+    expect(isPermanentDbError(Object.assign(new Error('lock timeout'), { code: '55P03' }))).toBe(
+      false,
+    );
+    expect(isPermanentDbError(new Error('Query read timeout'))).toBe(false);
+
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const timeouts = [
+      Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+      Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }),
+      new Error('Query read timeout'),
+    ];
+    let calls = 0;
+    const repo: HistoryRepository = {
+      getLastKeptForUsers: async () => new Map(),
+      getErasedAtForUsers: async () => new Map(),
+      writeBatch: async (plan) => {
+        const failure = timeouts[calls];
+        calls += 1;
+        if (failure) throw failure;
+        return {
+          historyInserted: plan.historyRows.length,
+          latestUpserted: plan.latestRows.length,
+          insertedEventIds: insertedIds(plan),
+        };
+      },
+    };
+    const paused = vi.fn();
+    const resumed = vi.fn();
+    const committed: string[] = [];
+    const writer = new HistoryWriter({
+      bus,
+      repo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      baseBackoffMs: 1,
+      maxBackoffMs: 2,
+      sleep: async () => {},
+    });
+    await writer.handleBatch({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages: [
+        {
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition: 0,
+          offset: '5',
+          key: 'alice-sub',
+          value: JSON.stringify(validEvent()),
+          headers: {},
+          timestamp: String(NOW),
+        },
+      ],
+      commitOffset: async (o) => {
+        committed.push(o);
+      },
+      pause: paused,
+      resume: resumed,
+    });
+    expect(paused).toHaveBeenCalledTimes(1);
+    expect(resumed).toHaveBeenCalledTimes(1);
+    expect(writer.dbRetryCount).toBe(3);
+    expect(committed).toEqual(['5']);
+    expect(writer.eventsInvalidTotal).toBe(0);
+  });
+
+  it('[A5] a DLQ publish failure mid-chunk retries in place, so every poison record reaches the DLQ exactly once', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const realPublishDlq = bus.publishDlq.bind(bus);
+    let dlqCalls = 0;
+    vi.spyOn(bus, 'publishDlq').mockImplementation(async (record) => {
+      dlqCalls += 1;
+      if (dlqCalls === 3) throw new Error('kafka broker transiently unreachable');
+      return realPublishDlq(record);
+    });
+    const repo = new FakeRepo();
+    const committed: string[] = [];
+    const writer = new HistoryWriter({
+      bus,
+      repo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      baseBackoffMs: 1,
+      maxBackoffMs: 2,
+      sleep: async () => {},
+    });
+    const poison = (offset: string, key: string): ConsumedMessage => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      offset,
+      key,
+      value: '{not-json',
+      headers: {},
+      timestamp: String(NOW),
+    });
+
+    // The writer must not throw: it retries the failed DLQ publish in place (no chunk redelivery).
+    await writer.handleBatch({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages: [poison('1', 'p1'), poison('2', 'p2'), poison('3', 'p3')],
+      commitOffset: async (o) => {
+        committed.push(o);
+      },
+      pause: () => {},
+      resume: () => {},
+    });
+
+    const dlqKeys = bus
+      .getPublishedRecords(TOPIC_NAMES.LOCATION_UPDATES_DLQ)
+      .map((r) => r.key)
+      .sort();
+    expect(dlqKeys).toEqual(['p1', 'p2', 'p3']);
+    expect(writer.eventsInvalidTotal).toBe(3);
+    expect(committed).toEqual(['3']);
+  });
+
+  it('[B1] sends poison records to the configured dlqTopic, not the hard-coded default', async () => {
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const writer = new HistoryWriter({
+      bus,
+      repo: new FakeRepo(),
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      dlqTopic: 'custom.dlq',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+    await writer.handleBatch({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition: 0,
+      messages: [
+        {
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition: 0,
+          offset: '1',
+          key: 'x',
+          value: '{not-json',
+          headers: {},
+          timestamp: String(NOW),
+        },
+      ],
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+    expect(bus.getPublishedRecords('custom.dlq')).toHaveLength(1);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.LOCATION_UPDATES_DLQ)).toHaveLength(0);
+  });
+
   it('computeBackoffMs grows exponentially and respects maxMs', () => {
     expect(computeBackoffMs(0, 100, 1_000, () => 1)).toBe(100);
     expect(computeBackoffMs(2, 100, 1_000, () => 1)).toBe(400);
@@ -199,9 +464,11 @@ describe('HistoryWriter (unit)', () => {
         seededCalls.push([...userIds]);
         return new Map();
       },
+      getErasedAtForUsers: async () => new Map(),
       writeBatch: async (plan) => ({
         historyInserted: plan.historyRows.length,
         latestUpserted: plan.latestRows.length,
+        insertedEventIds: insertedIds(plan),
       }),
     };
 
@@ -330,6 +597,7 @@ describe('HistoryWriter (unit)', () => {
 
     const repo: HistoryRepository = {
       getLastKeptForUsers: async () => new Map(),
+      getErasedAtForUsers: async () => new Map(),
       writeBatch: async (plan) => {
         if (plan.historyRows.some((r) => r.userId === 'bad-constraint-user')) {
           throw Object.assign(new Error('new row violates check constraint "chk_lat"'), {
@@ -337,7 +605,11 @@ describe('HistoryWriter (unit)', () => {
           });
         }
         for (const r of plan.historyRows) persistedUsers.push(r.userId);
-        return { historyInserted: plan.historyRows.length, latestUpserted: plan.latestRows.length };
+        return {
+          historyInserted: plan.historyRows.length,
+          latestUpserted: plan.latestRows.length,
+          insertedEventIds: insertedIds(plan),
+        };
       },
     };
 
@@ -417,6 +689,7 @@ describe('HistoryWriter (unit)', () => {
 
     const repo: HistoryRepository = {
       getLastKeptForUsers: async () => new Map(),
+      getErasedAtForUsers: async () => new Map(),
       writeBatch: async (plan) => {
         if (plan.historyRows.some((r) => r.userId === 'poison-row')) {
           throw Object.assign(new Error('insert or update violates foreign key constraint'), {
@@ -424,7 +697,11 @@ describe('HistoryWriter (unit)', () => {
           });
         }
         for (const r of plan.historyRows) persistedUsers.push(r.userId);
-        return { historyInserted: plan.historyRows.length, latestUpserted: plan.latestRows.length };
+        return {
+          historyInserted: plan.historyRows.length,
+          latestUpserted: plan.latestRows.length,
+          insertedEventIds: insertedIds(plan),
+        };
       },
     };
 

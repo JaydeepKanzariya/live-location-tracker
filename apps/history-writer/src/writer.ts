@@ -33,6 +33,10 @@ export class BoundedLruMap<K, V> {
     return this.map.has(key);
   }
 
+  delete(key: K): void {
+    this.map.delete(key);
+  }
+
   get(key: K): V | undefined {
     if (!this.map.has(key)) return undefined;
     const value = this.map.get(key)!;
@@ -61,6 +65,8 @@ export interface HistoryWriterOptions {
   batchMaxSize: number;
   downsample: DownsampleOptions;
   logger: Logger;
+  /** DLQ topic for poison records (KAFKA_DLQ_TOPIC); defaults to the bus default when unset. */
+  dlqTopic?: string;
   /** Cap on cached per-user downsampling entries in memory (default 100,000). */
   maxTrackedUsers?: number;
   baseBackoffMs?: number;
@@ -231,13 +237,13 @@ export class HistoryWriter {
       try {
         parsedJson = JSON.parse(msg.value);
       } catch (err) {
-        await this.sendToDlq(msg, err instanceof Error ? err.message : 'invalid JSON');
+        await this.sendToDlq(batch, msg, err instanceof Error ? err.message : 'invalid JSON');
         continue;
       }
 
       const validated = LocationUpdatedEventSchema.safeParse(parsedJson);
       if (!validated.success) {
-        await this.sendToDlq(msg, validated.error.message);
+        await this.sendToDlq(batch, msg, validated.error.message);
         continue;
       }
 
@@ -334,10 +340,9 @@ export class HistoryWriter {
 
     if (!committedPlan || !writeResult) return;
 
-    // Advance per-user downsampling state ONLY after the DB transaction committed.
-    for (const [userId, kept] of committedPlan.keptUpdates) {
-      this.userState.set(userId, kept);
-    }
+    // Advance per-user downsampling state ONLY after the DB transaction committed, and only from
+    // rows that were actually inserted (rows filtered by an erasure marker must not become state).
+    this.advanceUserState(committedPlan, writeResult);
     this.rowsInsertedTotal += writeResult.historyInserted;
     this.downsampledTotal += committedPlan.skippedDownsampled;
     this.skippedOutOfOrderTotal += committedPlan.skippedOutOfOrder;
@@ -377,7 +382,7 @@ export class HistoryWriter {
   ): Promise<void> {
     const soleRecord = validRecords.length === 1 ? validRecords[0] : undefined;
     if (soleRecord) {
-      await this.sendToDlq(soleRecord.message, formatPermanentDbError(batchErr));
+      await this.sendToDlq(batch, soleRecord.message, formatPermanentDbError(batchErr));
       await batch.heartbeat?.().catch(() => undefined);
       await batch.commitOffset(lastMessage.offset);
       return;
@@ -409,9 +414,7 @@ export class HistoryWriter {
               paused = false;
             }
 
-            for (const [userId, kept] of plan.keptUpdates) {
-              this.userState.set(userId, kept);
-            }
+            this.advanceUserState(plan, result);
             this.rowsInsertedTotal += result.historyInserted;
             this.downsampledTotal += plan.skippedDownsampled;
             this.skippedOutOfOrderTotal += plan.skippedOutOfOrder;
@@ -426,7 +429,7 @@ export class HistoryWriter {
                 batch.resume();
                 paused = false;
               }
-              await this.sendToDlq(record.message, formatPermanentDbError(itemErr));
+              await this.sendToDlq(batch, record.message, formatPermanentDbError(itemErr));
               break;
             }
 
@@ -478,10 +481,41 @@ export class HistoryWriter {
     await batch.commitOffset(lastMessage.offset);
   }
 
+  /**
+   * Drops cached downsampling state for users whose `users.erased_at` is at or after the cached
+   * last-kept point (right-to-erasure), so the first post-erase updates are not downsampled
+   * against a point that no longer exists. Dropped users are re-seeded from the DB below.
+   */
+  private async dropErasedState(userIds: readonly string[]): Promise<void> {
+    const erasedAt = await this.options.repo.getErasedAtForUsers(userIds);
+    for (const [userId, erasedAtMs] of erasedAt) {
+      const state = this.userState.get(userId);
+      if (state && state.receivedAt <= erasedAtMs) {
+        this.userState.delete(userId);
+      }
+    }
+  }
+
+  /**
+   * Advances per-user state from rows the DB actually inserted. A kept point that the DB did not
+   * insert (filtered by an erasure marker, or already present) is not trusted as state: the user's
+   * state is dropped and re-seeded from `location_history` on their next event.
+   */
+  private advanceUserState(plan: WritePlan, result: WriteBatchResult): void {
+    for (const [userId, kept] of plan.keptUpdates) {
+      if (result.insertedEventIds.has(kept.eventId)) {
+        this.userState.set(userId, kept);
+      } else {
+        this.userState.delete(userId);
+      }
+    }
+  }
+
   private async loadLastKeptForBatch(
     items: readonly ValidatedBatchItem[],
   ): Promise<Map<string, KeptPoint>> {
     const batchUserIds = [...new Set(items.map((i) => i.event.userId))];
+    await this.dropErasedState(batchUserIds);
     const unknown: string[] = [];
     for (const userId of batchUserIds) {
       if (!this.userState.has(userId)) {
@@ -504,21 +538,64 @@ export class HistoryWriter {
     return view;
   }
 
-  private async sendToDlq(msg: ConsumedMessage, errorMessage: string): Promise<void> {
+  /**
+   * Publishes one poison record to the DLQ, retrying a failed publish IN PLACE with backoff and
+   * heartbeats. Throwing instead would redeliver the whole chunk and re-send every earlier poison
+   * record to the DLQ (duplicates).
+   */
+  private async sendToDlq(
+    batch: BatchContext,
+    msg: ConsumedMessage,
+    errorMessage: string,
+  ): Promise<void> {
+    const baseBackoffMs = this.options.baseBackoffMs ?? 250;
+    const maxBackoffMs = this.options.maxBackoffMs ?? 15_000;
+    const heartbeatIntervalMs = this.options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    const sleep = this.options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+    let attempt = 0;
+
+    for (;;) {
+      try {
+        await this.options.bus.publishDlq({
+          sourceTopic: msg.topic,
+          sourcePartition: msg.partition,
+          sourceOffset: msg.offset,
+          key: msg.key,
+          rawValue: msg.value,
+          errorMessage,
+          headers: msg.headers,
+          ...(this.options.dlqTopic ? { dlqTopic: this.options.dlqTopic } : {}),
+        });
+        break;
+      } catch (err) {
+        if (this.stopped) throw err;
+        const delayMs = computeBackoffMs(attempt, baseBackoffMs, maxBackoffMs, this.options.random);
+        attempt += 1;
+        this.options.logger.warn(
+          {
+            partition: msg.partition,
+            offset: msg.offset,
+            attempt,
+            delayMs,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          'DLQ publish failed; retrying in place',
+        );
+        await sleepWithHeartbeat(
+          delayMs,
+          sleep,
+          heartbeatIntervalMs,
+          batch.heartbeat,
+          () => this.stopped,
+        );
+      }
+    }
+
     this.eventsInvalidTotal += 1;
     this.options.logger.warn(
       { topic: msg.topic, partition: msg.partition, offset: msg.offset, reason: errorMessage },
       'poison location record routed to DLQ',
     );
-    await this.options.bus.publishDlq({
-      sourceTopic: msg.topic,
-      sourcePartition: msg.partition,
-      sourceOffset: msg.offset,
-      key: msg.key,
-      rawValue: msg.value,
-      errorMessage,
-      headers: msg.headers,
-    });
   }
 
   async stop(): Promise<void> {
