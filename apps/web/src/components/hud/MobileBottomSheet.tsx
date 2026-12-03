@@ -35,7 +35,7 @@ export default function MobileBottomSheet(props: MobileBottomSheetProps) {
         <Drawer.Content
           data-testid="mobile-bottom-sheet"
           aria-label="Live presence sheet"
-          className="signal-solid signal-noise fixed right-0 bottom-0 left-0 z-[380] flex h-[90dvh] flex-col rounded-t-2xl outline-none"
+          className="signal-solid signal-noise fixed right-0 bottom-0 left-0 z-[380] flex h-[100dvh] flex-col rounded-t-2xl outline-none"
         >
           <div className="flex flex-col items-center pt-2.5 pb-2">
             <div
