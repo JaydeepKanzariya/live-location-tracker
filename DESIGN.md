@@ -57,7 +57,7 @@ Radius: controls 10 px, panels 16 px, pills and avatars full. Nested radius = ou
 
 Built from shadcn/ui (Radix), restyled to these tokens (never ship the default look). Bottom sheet `vaul`, palette `cmdk`, toasts `sonner`, icons `lucide-react` (one set, 1.5 px stroke), animation `motion`.
 
-Markers: peer = 32 px circle with initials and a hue ring; you = 36 px accent fill with a dual-ring radar ripple, an accuracy circle and a heading cone (hidden when heading is null, rotates by the shortest angle); stale (over 25 s) = grayscale at 40% opacity with an "Idle" chip; clusters when zoomed out. Basemap: CARTO Dark Matter (dark) / Voyager (light) with slightly reduced saturation. The stored-history trail draws itself once per toggle (`stroke-dashoffset`), then settles to dashed.
+Markers: peer = 32 px circle with initials and a hue ring; you = 36 px accent fill with a dual-ring radar ripple, an accuracy circle and a heading cone (hidden when heading is null, rotates by the shortest angle); stale (over 25 s) = grayscale at 40% opacity with an "Idle" chip; clusters when zoomed out. Basemap: Esri World Dark Gray Canvas (dark) / World Light Gray Canvas (light), each with its Reference label layer and slightly reduced saturation. (CARTO was the original choice, but its anonymous tile URLs now return "API key required" watermark tiles.) The stored-history trail draws itself once per toggle (`stroke-dashoffset`), then settles to dashed.
 
 ## Motion
 
