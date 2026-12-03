@@ -52,6 +52,18 @@ export async function sessionFromRequest(
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
   const { store, oidc, logger, cookieNames } = deps;
 
+  // Plain HTML <form method="POST" action="/auth/logout"> sends application/x-www-form-urlencoded
+  // by default; Fastify only parses JSON and text/plain unless a form parser is registered.
+  if (!app.hasContentTypeParser('application/x-www-form-urlencoded')) {
+    app.addContentTypeParser(
+      'application/x-www-form-urlencoded',
+      { parseAs: 'string' },
+      (_req, body, done) => {
+        done(null, Object.fromEntries(new URLSearchParams(String(body))));
+      },
+    );
+  }
+
   const baseCookie = {
     httpOnly: true, // page JavaScript cannot read it
     secure: deps.secureCookies,

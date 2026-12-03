@@ -85,4 +85,54 @@ describe('auth routes (unit)', () => {
     expect(res.body).not.toContain('redirectTo');
     expect(onSessionEnded).toHaveBeenCalledWith(sid);
   });
+
+  it('[A7] POST /auth/logout accepts browser form submissions with application/x-www-form-urlencoded (not 415)', async () => {
+    const app = Fastify();
+    await app.register(fastifyCookie);
+    const store = new FakeSessionStore();
+    const sid = await store.create({
+      user: { sub: 'alice-sub', displayName: 'Alice' },
+      idToken: RAW_ID_TOKEN,
+      refreshTokenEnc: null,
+    });
+    const onSessionEnded = vi.fn();
+    const oidc: OidcProvider = {
+      startLogin: async () => {
+        throw new Error('unused');
+      },
+      finishLogin: async () => {
+        throw new Error('unused');
+      },
+      logoutUrl: async (idToken) =>
+        `http://idp.test/logout?id_token_hint=${encodeURIComponent(idToken ?? '')}`,
+    };
+
+    registerAuthRoutes(app, {
+      store,
+      oidc,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      appBaseUrl: 'http://localhost:3000',
+      allowedOrigins: new Set([ORIGIN]),
+      cookieNames: { session: 'sid', loginState: 'oidc-state' },
+      secureCookies: false,
+      sessionMaxAgeMs: 3_600_000,
+      encryptionKey: '0'.repeat(64),
+      onSessionEnded,
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      cookies: { sid },
+      headers: {
+        origin: ORIGIN,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      payload: '',
+    });
+
+    expect(res.statusCode).toBe(303);
+    expect(res.headers['location']).toContain('http://idp.test/logout?id_token_hint=');
+    expect(onSessionEnded).toHaveBeenCalledWith(sid);
+  });
 });
