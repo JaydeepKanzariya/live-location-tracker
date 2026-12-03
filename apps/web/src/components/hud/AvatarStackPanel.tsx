@@ -49,7 +49,7 @@ export function AvatarStackPanel(props: AvatarStackPanelProps) {
             aria-expanded={false}
             className="signal-glass signal-noise signal-pressable pointer-events-auto flex h-11 cursor-pointer items-center gap-2.5 rounded-full pr-3.5 pl-2.5"
           >
-            <div className="flex items-center -space-x-2">
+            <div className="flex items-center -space-x-2" aria-hidden="true">
               {isSharing && (
                 <span
                   className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-semibold ring-2 ring-[var(--bg)]"

@@ -216,7 +216,6 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
             <button
               type="button"
               data-testid="user-menu-button"
-              aria-label={`Account menu for ${user.displayName}`}
               className="signal-pressable flex h-8 items-center gap-2 rounded-full pr-2 pl-1 text-left"
               style={{
                 backgroundColor: 'var(--surface-2)',
@@ -225,6 +224,7 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
               }}
             >
               <span
+                aria-hidden="true"
                 className="flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-semibold"
                 style={{
                   backgroundColor: 'var(--accent)',
@@ -238,6 +238,9 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
                   {user.displayName}
                 </span>
               )}
+              <span className="sr-only">
+                {isPhone ? `${user.displayName} account menu` : 'account menu'}
+              </span>
             </button>
           </DropdownMenu.Trigger>
 
