@@ -4,8 +4,31 @@
 - **Phase 0 (Foundations): DONE 2026-11-26.** Merged to `main`, CI green (run 45692142195, commit `6787cb6`).
 - **Phase 1 (Auth + gateway): DONE 2026-12-01.** PR #1 merged to `main` (commit `68b83c1`). Real login as `alice` through Keycloak verified in a browser by the owner.
 - **Phase 2 (Pipelines: history-writer, presence-projector, history API): DONE 2026-12-02.** Merged to `main` via PR #2 on 2026-12-02 (merge commit `ab3ce63`), CI green including `test:stack`.
-- **Phase 2.1 (Hardening): IN REVIEW** on branch `phase-2.1/hardening`.
-- **Phase 3 (Frontend): NOT STARTED.**
+- **Phase 2.1 (Hardening): DONE 2026-12-02.** Merged to `main` via PR #3 (commit `b7705f0`).
+- **Phase 3 (Frontend): IN REVIEW** on branch `phase-3/frontend`.
+
+---
+
+## Phase 3 Frontend (on `phase-3/frontend`)
+
+### What was built
+1. **Signal visual system (`apps/web/src/styles/signal.css`, `apps/web/src/components/`):**
+   - Full dark/light token palette (`DESIGN.md`), self-hosted `@fontsource-variable/geist`, `@fontsource-variable/geist-mono`, and `@fontsource/instrument-serif` (zero Google Fonts / CDN requests at runtime).
+   - Edge-to-edge `100dvh` Leaflet map with Esri World Dark Gray Canvas / Light Gray Canvas + Reference label overlays (isolated stacking context `z-0 isolate`), three floating glass islands (Status Island, Avatar Stack pill, Action Dock + Re-center pill), solid floating presence card (max `60dvh`), `vaul` phone bottom sheet (`< 768 px`, peek `96px` / half / full), `cmdk` `Ctrl/Cmd+K` command palette, `sonner` toasts, `lucide-react` icons, and View Transitions API theme toggle.
+2. **Auth gate & token hygiene (`apps/web/src/api/auth.ts`, `apps/web/src/App.tsx`, `LoginOverlay.tsx`, `SessionExpiredModal.tsx`):**
+   - Single `/auth/me` call on load (no polling, no window-focus refetch, `retry: false` on `401`/`403`/`429`) so anonymous traffic never exhausts the shared `/auth/*` IP rate-limit bucket (limit #16). Distinct `"Too many attempts"` UI on `429`.
+   - Zero `/socket.io` connections while signed out; real error banners for `/?error=login_failed` and `/?error=login_expired`.
+   - Direct navigation to `/auth/login?returnTo=<path>` for sign-in; plain HTML `<form method="POST" action="/auth/logout">` for sign-out (no `fetch`).
+   - Gateway fix (`1e6ce54`, owner-approved): added `application/x-www-form-urlencoded` parser in `apps/gateway/src/auth/routes.ts` (+ proving unit test) so real browser `<form method="POST" action="/auth/logout">` submissions return `303 See Other` instead of Fastify `415 FST_ERR_CTP_INVALID_MEDIA_TYPE`.
+3. **Real-time state, socket client & imperative Leaflet layers (`apps/web/src/store/`, `apps/web/src/lib/`, `apps/web/src/components/map/`):**
+   - Zustand `usePresenceStore` outside React reconciliation with Zod validation of every server event from `@llt/contracts`, client dedupe (`eventId`) and ordering (`receivedAt`), `presence:snapshot` full replace on reconnect, local-arrival-time stale fade (`25 s` -> grayscale 40% + `"Idle"` chip) and client removal (`35 s` backstop), own-echo confirmation + same-device latency pill + `10 s` `"Not confirmed"` warning.
+   - `LocationSendScheduler`: server-driven `sendIntervalMs` / `minIntervalMs` / `heartbeatMs` from `session:ready.settings`, stationary heartbeat with new `eventId` + `occurredAt = now`, ack-code handling (`RATE_LIMITED` with `retryAfterMs`, `SESSION_EXPIRED`, `UNAVAILABLE`, `INVALID_PAYLOAD`).
+   - `MarkerLayer`: imperative Leaflet markers, `requestAnimationFrame` ease-out glide (`prefers-reduced-motion` snaps immediately and hides radar pulse), shortest-angle heading cone, `supercluster` marker clustering at low zoom, accuracy circle, and `FollowCameraController` (`isProgrammaticMove` guard so manual pan/zoom always releases follow-me).
+   - `HistoryTrailLayer` + `apps/web/src/api/history.ts`: TanStack Query fetch of `GET /api/locations/history` (draws dashed polyline once per toggle via `stroke-dashoffset`), empty/loading/error states, and `DELETE /api/locations/history` with confirmation.
+   - Dev loop simulator (`createLoopSimulator`) seeded from the user's last known self position (`0 m` initial jump, `~4.7 m/s`, well under `300 m/s` plausibility cap).
+4. **Workspace formatting fix (`43da118`, `7dc84b0`):**
+   - Anchored `/src/`, `/public/`, `/test/`, `/scripts/` in `.prettierignore` (previously unanchored patterns caused Prettier to silently skip `apps/*/src` and `packages/*/src`), formatted all workspace sources in a standalone `style:` commit, and confirmed `npm run v1:format:check` passes cleanly.
+5. **Screenshots:** All 13 required states captured against the live stack with real basemap tiles under `docs/screenshots/phase-3/` (`01-signed-out.png` through `13-phone-390px.png`).
 
 ---
 
@@ -48,12 +71,12 @@
 |---|---|---|---|
 | **F1** | OIDC sign-in & sign-out (PKCE, BFF cookies, RP-initiated logout) | Done (Phase 1 + 2.1) | `apps/gateway/src/auth/oidc.test.ts`, `apps/gateway/src/auth/routes.test.ts`, `apps/gateway/src/integration/gateway.integration.test.ts` (`[F1][A7]`), `apps/gateway/src/integration/stack.integration.test.ts` |
 | **F2** | Authenticated Socket.IO handshake & Origin check | Done (Phase 1) | `apps/gateway/src/http/origin.test.ts`, `apps/gateway/src/integration/gateway.integration.test.ts` (`[F2]`) |
-| **F3** | Explicit Start/Stop sharing UI & permission states | **Phase 3** | Planned (Playwright in Phase 3) |
+| **F3** | Explicit Start/Stop sharing UI & permission states | **Done (Phase 3)** | `apps/web/src/lib/location-scheduler.test.ts`, `apps/web/src/lib/simulator.test.ts`, `apps/web/e2e/live-tracker.spec.ts` (`[F3]`) |
 | **F4** | Server-driven client send/min/heartbeat intervals | Done (Phase 1 + 2.1) | `packages/config/src/config.test.ts`, `apps/gateway/src/integration/gateway.integration.test.ts` (`[F4][C3]`) |
 | **F5** | Validation, dedupe, rate limiting, plausibility check | Done (Phase 1 + 2) | `apps/gateway/src/location/pipeline.test.ts`, `apps/gateway/src/location/plausibility.test.ts`, `apps/gateway/src/integration/gateway.integration.test.ts` (`[F5]`), `apps/gateway/src/integration/stack.integration.test.ts` |
 | **F6** | Kafka-backed live fan-out across gateway pods | Done (Phase 1) | `apps/gateway/src/broadcaster.test.ts`, `apps/gateway/src/integration/gateway.integration.test.ts` (`[F6]`), `apps/gateway/src/integration/stack.integration.test.ts` |
 | **F7** | Live presence snapshot, `sharing:stop`, disconnect grace | Done (Phase 2 + 2.1) | `apps/gateway/src/integration/gateway.integration.test.ts` (`[F7]`, `[A6]`) |
-| **F8** | Live map rendering, smooth interpolation, follow-me camera | **Phase 3** | Planned (Playwright in Phase 3) |
+| **F8** | Live map rendering, smooth interpolation, follow-me camera | **Done (Phase 3)** | `apps/web/src/store/usePresenceStore.test.ts`, `apps/web/src/lib/follow-camera.test.ts`, `apps/web/src/lib/geo.test.ts`, `apps/web/src/lib/socket.test.ts`, `apps/web/e2e/live-tracker.spec.ts` (`[F3][F8]`) |
 | **F9** | Stale detection (`30 s`) & `presence.stale` -> `user:offline` | Done (Phase 2 + 2.1) | `apps/presence-projector/src/projector.test.ts`, `apps/presence-projector/src/integration/presence-projector.integration.test.ts`, `apps/gateway/src/integration/phase2-outage.stack.integration.test.ts` (`[F9][C2]`) |
 | **F10** | Durable downsampled history, GeoJSON API, 30-day retention, erasure | Done (Phase 2 + 2.1) | `apps/history-writer/src/planner.test.ts`, `apps/history-writer/src/writer.test.ts`, `apps/history-writer/src/integration/history-writer.integration.test.ts` (`[F10][C4]`, `[A2]`), `apps/gateway/src/history/routes.test.ts`, `apps/gateway/src/integration/gateway-postgres.integration.test.ts` (`[F10]`), `apps/gateway/src/integration/phase2-outage.stack.integration.test.ts` |
 
@@ -100,7 +123,8 @@
 - **Gateway:** `apps/gateway/src/app.ts`, `apps/gateway/src/auth/routes.ts`, `apps/gateway/src/session/session-store.ts`, `apps/gateway/src/socket/socket-server.ts`, `apps/gateway/src/location/pipeline.ts`, `apps/gateway/src/location/plausibility.ts`, `apps/gateway/src/presence/presence-reader.ts`, `apps/gateway/src/broadcaster.ts`, `apps/gateway/src/db/postgres.ts`, `apps/gateway/src/history/routes.ts`
 - **History writer:** `apps/history-writer/src/db/schema.ts`, `apps/history-writer/src/db/pool.ts`, `apps/history-writer/drizzle/0000_init.sql`, `apps/history-writer/drizzle/0001_users_erased_at.sql`, `apps/history-writer/src/planner.ts`, `apps/history-writer/src/repository.ts`, `apps/history-writer/src/writer.ts`
 - **Presence projector:** `apps/presence-projector/src/presence-store.ts`, `apps/presence-projector/src/projector.ts`
-- **Infra & CI:** `infra/compose/docker-compose.yml`, `infra/compose/smoke-test.sh`, `.github/workflows/ci.yml`, `.gitleaks.toml`
+- **Frontend (Phase 3):** `apps/web/vite.config.ts`, `apps/web/src/App.tsx`, `apps/web/src/styles/signal.css`, `apps/web/src/api/auth.ts`, `apps/web/src/api/history.ts`, `apps/web/src/store/usePresenceStore.ts`, `apps/web/src/lib/socket.ts`, `apps/web/src/lib/location-scheduler.ts`, `apps/web/src/lib/follow-camera.ts`, `apps/web/src/lib/simulator.ts`, `apps/web/src/hooks/useSocketBridge.ts`, `apps/web/src/hooks/useGeolocationStream.ts`, `apps/web/src/components/AuthenticatedWorkspace.tsx`, `apps/web/src/components/map/LiveMap.tsx`, `apps/web/src/components/map/PreviewMap.tsx`, `apps/web/src/components/map/MarkerLayer.tsx`, `apps/web/src/components/map/HistoryTrailLayer.tsx`, `apps/web/src/components/hud/StatusIsland.tsx`, `apps/web/src/components/hud/AvatarStackPanel.tsx`, `apps/web/src/components/hud/PresencePanelContent.tsx`, `apps/web/src/components/hud/ActionDock.tsx`, `apps/web/src/components/hud/MobileBottomSheet.tsx`, `apps/web/src/components/hud/CommandPalette.tsx`, `apps/web/playwright.config.ts`, `apps/web/e2e/global-setup.ts`, `apps/web/e2e/helpers.ts`, `apps/web/e2e/live-tracker.spec.ts`
+- **Infra & CI:** `infra/compose/docker-compose.yml`, `infra/compose/smoke-test.sh`, `.github/workflows/ci.yml`, `.gitleaks.toml`, `.prettierignore`
 
 ---
 
@@ -120,7 +144,34 @@ KAFKA_DRIVER=kafkajs npm run test:stack -w @llt/gateway         # same 8 stack t
 npm test                                                        # untouched v0 prototype safety net (14 tests)
 ```
 
-### Verified locally on 2026-12-02 (Windows 11, Node v24.22.1, Docker 29.9.3)
+### How to Run and Verify Phase 3 (Frontend + Real-Stack E2E)
+```bash
+npm install
+npm run v1:format:check                                         # Prettier across all apps/*/src & packages/*/src
+npm run v1:lint                                                 # ESLint (0 errors, 0 warnings)
+npm run v1:typecheck                                            # TypeScript strict across all workspaces
+npm run v1:build                                                # Production build (initial web JS gzip ~160.7 KB < 200 KB)
+npm run v1:test                                                 # 222 unit tests across all packages (incl. 18 in @llt/web)
+npm test                                                        # untouched v0 prototype safety net (14/14)
+npm run test:integration -w @llt/gateway                        # Testcontainers Redis + TimescaleDB (64/64)
+npm run v1:infra:up                                             # Kafka, Redis, TimescaleDB, Keycloak
+npm run v1:db:migrate                                           # apply Timescale + PostGIS migrations
+npm run test:e2e                                                # 6 real-stack Playwright tests via Vite :5173 proxy
+npm run test:e2e -- --repeat-each=3                             # 18-run flake verification
+```
+
+### Verified locally on 2026-12-03 (Windows 11, Node v24.22.1, Docker 29.9.3)
+- `npm run v1:format:check`: **clean** (`All matched files use Prettier code style!` — now covers `apps/*/src` & `packages/*/src`).
+- `npm run v1:lint`: **0 errors, 0 warnings**.
+- `npm run v1:typecheck`: **13/13** tasks passed (`50.29s`).
+- `npm run v1:build`: **9/9** packages built cleanly (`43.56s`); `@llt/web` initial JS gzip = **160.67 kB** (`index` `111.89 kB` + `leaflet` `48.78 kB`, under `200 KB` budget); CSS `13.80 kB` gzip.
+- `npm run v1:test`: **222/222** unit tests passed (`gateway` 104, `config` 36, `contracts` 21, `history-writer` 19, `web` 18, `kafka` 12, `presence-projector` 8, `observability` 4).
+- `npm test` (v0 prototype): **14/14** passed (`4.09s`).
+- `npm run test:integration -w @llt/gateway`: **64/64** passed across 3 files (`58.37s`).
+- `npm run test:e2e`: **6/6** passed (`1.9m` final run after visual/basemap/mobile-sheet fixes; 0 serious/critical axe issues on signed-out, live map, and permission-denied screens).
+- `npm run test:e2e -- --repeat-each=3`: **18/18** passed (`7.1m`, 0 flakes).
+
+### Verified locally on 2026-12-02 (Phase 2.1 baseline)
 - `npm run v1:build`: **9/9** packages built cleanly.
 - `npm run v1:typecheck`: **13/13** tasks passed.
 - `npm run v1:lint`: **0 errors, 0 warnings**.
@@ -159,15 +210,19 @@ npm test                                                        # untouched v0 p
 17. **Best-effort live-presence cleanup on erasure (`gateway`):** If `clearPresence` or `plausibility.clearLast` fails during `DELETE /api/locations/history`, the route still returns `200` and logs at `WARN`. The Postgres delete (`users.erased_at`) is authoritative; live-presence cleanup is best-effort and the `120 s` tombstone TTL bounds exposure.
 18. **Broadcaster B4 guard under gateway pod clock skew:** Because `Broadcaster` drops `presence.offline` / `presence.stale` events older than the newest location `receivedAt` seen for a user, clock skew between gateway pods can cause a real `presence.offline` to be ignored (the `30 s` stale sweep still clears the marker).
 19. **Extra per-batch erasure lookup (`history-writer`):** `HistoryWriter.loadLastKeptForBatch` runs one extra `SELECT id, erased_at FROM users WHERE id = ANY(...)` query (`getErasedAtForUsers`) per batch to detect erased users before planning.
+20. **Hidden-tab browser timer throttling (`web`):** Browsers throttle `setInterval`/`setTimeout` in backgrounded tabs (often to 1/min on Chromium/Safari), which can delay the `15 s` stationary heartbeat past the `25 s` stale-fade and `30 s` server-stale thresholds when a user switches tabs while stationary. Mitigation for a future phase: move the heartbeat tick into a Web Worker or prompt on `visibilitychange`.
+21. **Playwright `test:e2e` not yet wired into GitHub Actions CI:** `.github/workflows/ci.yml` currently runs `format:check`, `lint`, `typecheck`, `build`, `v1:test`, `test:integration`, `test:stack`, and `gitleaks`, but does not yet execute `npm run test:e2e`. Adding it to CI requires installing Playwright's Chromium binary (`npx playwright install --with-deps chromium`, cached by Playwright version), running `npm run v1:infra:up && npm run v1:db:migrate` (or reusing the `test:stack` Compose job), and uploading `apps/web/test-results/` + `apps/web/playwright-report/` as failure artifacts.
+22. **Esri basemap native zoom ceiling (`web`):** Esri World Dark/Light Gray Canvas tiles have native resolution up to zoom `16` (`maxNativeZoom: 16`, upscaled smoothly up to `maxZoom: 20`). High zoom levels (`17`–`20`) upscale the z16 tiles rather than fetching higher-resolution rasters.
+23. **Vite dev WebSocket proxy `ECONNABORTED` log noise:** When a browser tab closes or navigates away (e.g. during RP-initiated logout), Vite's dev-server WS proxy logs `ws proxy error: Error: write ECONNABORTED`. Benign in local dev; production Phase 4 uses Caddy as the reverse proxy.
+24. **Anonymous `/auth/me` rate-limit bucket (#16):** Resolved on the client by calling `/auth/me` strictly once on load (no polling, no focus refetch, no retry on 401/403/429) and rendering a dedicated `"Too many attempts"` card on `429`. Splitting unauthenticated `/auth/me` from `/auth/login` on the gateway remains optional if shared NATs ever hit 30 loads/min.
 
 ---
 
 ## Upcoming Phase Checklists
-- **Phase 3 (Frontend):**
-  - Log out with a plain HTML `<form method="POST" action="/auth/logout">` (NOT `fetch`), because `POST /auth/logout` responds with `303 See Other` to Keycloak's `end_session_endpoint`, which `fetch` would auto-follow cross-origin and fail CORS.
-  - Revisit splitting unauthenticated `/auth/me` out of the `/auth/login` IP rate-limit bucket if the frontend polls `/auth/me` while anonymous.
 - **Phase 4 (Production / Caddy):**
   - **Required:** Set `TRUST_PROXY=1` (hop count) in the gateway environment behind Caddy so HTTP and Socket.IO rate limits key on the real client IP instead of Caddy's IP.
+  - Have Caddy serve `apps/web/dist` and reverse-proxy `/auth`, `/api`, and `/socket.io` to the gateway (do not add static file serving to the gateway).
+  - Optionally wire `npm run test:e2e` into `.github/workflows/ci.yml` alongside Playwright Chromium installation.
 
 ---
 
@@ -182,6 +237,10 @@ npm test                                                        # untouched v0 p
 | Erasure HTTP method | `POST` for state-changing HTTP in plan 06 | `DELETE /api/locations/history` with strict `Origin` check | REST semantics for resource erasure while preserving full CSRF protection |
 | KafkaJS fallback | Cooperative-sticky assignment | Default KafkaJS partitioner/assignor | `kafkajs` lacks cooperative-sticky; `confluent` remains the production default |
 | Compose offset retention | Short `offsets.retention.minutes` (plan 04) | Broker default in local Compose | Local dev simplicity; noted in Known limits for production broker config |
+| Dev origin & proxy (Phase 3 owner decision) | Direct gateway/CORS or gateway static serving | Single origin via Vite `:5173` proxy (`/auth`, `/api`, `/socket.io` -> `:3000`); `APP_BASE_URL=http://localhost:5173` in dev; no static file serving in gateway | Keeps `SameSite=Lax` HttpOnly session cookies first-party in dev and mirrors Phase 4 Caddy reverse-proxy architecture |
+| Own marker rendering & echo (Phase 3 owner decision) | Wait for Kafka echo before drawing own marker | Own marker draws immediately from local GPS fix; peers come strictly from Kafka-backed socket events; own echo in `location:batch` confirms position + updates same-device latency pill; `> 10 s` without echo shows `"Not confirmed"` | Instant local responsiveness while keeping Kafka visibly verified in the status pill without weakening Rule 1 for peers |
+| Basemap tile provider (Phase 3) | CARTO Dark Matter / Voyager (`basemaps.cartocdn.com`) | Esri World Dark Gray Canvas / Light Gray Canvas + Reference label layers (`server.arcgisonline.com`) | Anonymous CARTO raster tile URLs now return `"API KEY REQUIRED"` watermark tiles (`ETag: "wm-da89c20e77c1-dark"`); Esri Canvas provides matching minimalist dark/light non-OSM tiles with no API key required |
+| Logout form content-type (Phase 3 gateway fix) | `POST /auth/logout` had no form body parser | Added `application/x-www-form-urlencoded` content-type parser in `apps/gateway/src/auth/routes.ts` | Plain HTML `<form method="POST" action="/auth/logout">` sends `application/x-www-form-urlencoded` by default, which Fastify rejected with `415 FST_ERR_CTP_INVALID_MEDIA_TYPE` |
 
 ---
 
