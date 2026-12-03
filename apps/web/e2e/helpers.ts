@@ -11,13 +11,15 @@ const ONE_PX_PNG = Buffer.from(
 );
 
 export async function stubCartoTiles(context: BrowserContext): Promise<void> {
-  await context.route('**/*basemaps.cartocdn.com/**', async (route) => {
+  const fulfillEmptyTile = async (route: Parameters<Parameters<BrowserContext['route']>[1]>[0]) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/png',
       body: ONE_PX_PNG,
     });
-  });
+  };
+  await context.route('**/*basemaps.cartocdn.com/**', fulfillEmptyTile);
+  await context.route('**/*server.arcgisonline.com/**', fulfillEmptyTile);
 }
 
 /**

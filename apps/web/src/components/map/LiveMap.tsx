@@ -1,13 +1,13 @@
 import type { SessionUser } from '@llt/contracts';
 import { useEffect } from 'react';
-import { MapContainer, TileLayer, useMap } from 'react-leaflet';
+import { MapContainer, useMap } from 'react-leaflet';
 import type { HistoryFeature } from '../../api/history.js';
 import type { FollowCameraController } from '../../lib/follow-camera.js';
 import { DEFAULT_CENTER, DEFAULT_ZOOM } from '../../lib/geo.js';
 import type { ThemeMode } from '../../store/useUiStore.js';
 import { HistoryTrailLayer } from './HistoryTrailLayer.js';
 import { MarkerLayer } from './MarkerLayer.js';
-import { CARTO_ATTRIBUTION, CARTO_TILES } from './PreviewMap.js';
+import { BasemapLayers } from './PreviewMap.js';
 
 function CameraBridge({ cameraRef }: { cameraRef: React.RefObject<FollowCameraController> }) {
   const map = useMap();
@@ -40,13 +40,7 @@ export function LiveMap({ theme, user, cameraRef, historyVisible, historyData }:
         className="h-full w-full"
         attributionControl={true}
       >
-        <TileLayer
-          key={theme}
-          url={theme === 'dark' ? CARTO_TILES.dark : CARTO_TILES.light}
-          attribution={CARTO_ATTRIBUTION}
-          subdomains="abcd"
-          maxZoom={20}
-        />
+        <BasemapLayers theme={theme} />
         <CameraBridge cameraRef={cameraRef} />
         <MarkerLayer user={user} cameraRef={cameraRef} />
         <HistoryTrailLayer visible={historyVisible} data={historyData} />

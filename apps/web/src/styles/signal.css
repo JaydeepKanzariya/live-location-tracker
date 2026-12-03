@@ -200,7 +200,7 @@ body,
 }
 
 .signal-map-dark .leaflet-tile-pane {
-  filter: saturate(0.85) brightness(0.95);
+  filter: brightness(0.62) contrast(1.18) saturate(0.85);
   transition: opacity var(--dur-base) var(--ease-move);
 }
 

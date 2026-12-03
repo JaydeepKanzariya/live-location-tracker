@@ -5,12 +5,42 @@ import { getPrefersReducedMotion } from '../../hooks/usePrefersReducedMotion.js'
 import { DEFAULT_CENTER, DEFAULT_ZOOM, PEER_HUES } from '../../lib/geo.js';
 import type { ThemeMode } from '../../store/useUiStore.js';
 
-export const CARTO_TILES = {
-  dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-  light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+export const BASEMAP_TILES = {
+  dark: {
+    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    reference:
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+  },
+  light: {
+    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    reference:
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
+  },
 } as const;
 
-export const CARTO_ATTRIBUTION = '&copy; OpenStreetMap contributors &copy; CARTO';
+export const BASEMAP_ATTRIBUTION = 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, OpenStreetMap';
+
+export function BasemapLayers({ theme }: { theme: ThemeMode }) {
+  const tiles = theme === 'dark' ? BASEMAP_TILES.dark : BASEMAP_TILES.light;
+  return (
+    <>
+      <TileLayer
+        key={`${theme}-base`}
+        url={tiles.base}
+        attribution={BASEMAP_ATTRIBUTION}
+        maxNativeZoom={16}
+        maxZoom={20}
+      />
+      <TileLayer
+        key={`${theme}-ref`}
+        url={tiles.reference}
+        maxNativeZoom={16}
+        maxZoom={20}
+        opacity={theme === 'dark' ? 0.78 : 0.85}
+      />
+    </>
+  );
+}
 
 /**
  * Purely client-side drifting dots for the signed-out login gate (DESIGN.md §9).
@@ -132,13 +162,7 @@ export function PreviewMap({ theme = 'dark' }: { theme?: ThemeMode }) {
         className="h-full w-full"
         attributionControl={true}
       >
-        <TileLayer
-          key={theme}
-          url={theme === 'dark' ? CARTO_TILES.dark : CARTO_TILES.light}
-          attribution={CARTO_ATTRIBUTION}
-          subdomains="abcd"
-          maxZoom={20}
-        />
+        <BasemapLayers theme={theme} />
         <LoginPreviewDots />
       </MapContainer>
     </div>
