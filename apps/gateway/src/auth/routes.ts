@@ -52,18 +52,6 @@ export async function sessionFromRequest(
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
   const { store, oidc, logger, cookieNames } = deps;
 
-  // Plain HTML <form method="POST" action="/auth/logout"> sends application/x-www-form-urlencoded
-  // by default; Fastify only parses JSON and text/plain unless a form parser is registered.
-  if (!app.hasContentTypeParser('application/x-www-form-urlencoded')) {
-    app.addContentTypeParser(
-      'application/x-www-form-urlencoded',
-      { parseAs: 'string' },
-      (_req, body, done) => {
-        done(null, Object.fromEntries(new URLSearchParams(String(body))));
-      },
-    );
-  }
-
   const baseCookie = {
     httpOnly: true, // page JavaScript cannot read it
     secure: deps.secureCookies,
@@ -214,33 +202,49 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
   // POST + Origin check: a cross-site page cannot log users out (CSRF).
   // Responds with 303 See Other + Location so the browser navigates directly and frontend JS
   // never sees `id_token_hint` in a JSON body (Non-Negotiable Rule #7).
-  app.post(
-    '/auth/logout',
-    userRateLimitConfig,
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
-        return reply.code(403).send({ error: 'forbidden_origin' });
-      }
-      const id = request.cookies[cookieNames.session];
-      let idToken: string | null = null;
-      if (id) {
-        const record = await store.peek(id);
-        idToken = record?.idToken ?? null;
-        await store.destroy(id);
-        deps.onSessionEnded(store.roomId(id));
-        if (record) logger.info({ user: hashUserId(record.user.sub) }, 'user logged out');
-      }
-      reply.clearCookie(cookieNames.session, baseCookie);
+  //
+  // WHY a separate encapsulated scope: the web app logs out with a plain HTML
+  // <form method="POST">, which sends application/x-www-form-urlencoded. Fastify rejects that
+  // content type with 415 unless a parser is registered. Registering the parser only inside this
+  // scope keeps every OTHER POST route rejecting form bodies, so a future route that forgets an
+  // Origin check is still not reachable by a cross-site HTML form (CSRF defence in depth).
+  void app.register(async (logoutScope) => {
+    logoutScope.addContentTypeParser(
+      'application/x-www-form-urlencoded',
+      { parseAs: 'string', bodyLimit: 1024 }, // logout has no fields; refuse large bodies
+      (_req, _body, done) => {
+        done(null, {}); // the body is never read
+      },
+    );
 
-      let redirectTo = '/';
-      try {
-        redirectTo = (await oidc.logoutUrl(idToken)) ?? '/';
-      } catch (err) {
-        logger.warn({ err: errMessage(err) }, 'could not build provider logout url');
-      }
-      return reply.code(303).redirect(redirectTo);
-    },
-  );
+    logoutScope.post(
+      '/auth/logout',
+      userRateLimitConfig,
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
+          return reply.code(403).send({ error: 'forbidden_origin' });
+        }
+        const id = request.cookies[cookieNames.session];
+        let idToken: string | null = null;
+        if (id) {
+          const record = await store.peek(id);
+          idToken = record?.idToken ?? null;
+          await store.destroy(id);
+          deps.onSessionEnded(store.roomId(id));
+          if (record) logger.info({ user: hashUserId(record.user.sub) }, 'user logged out');
+        }
+        reply.clearCookie(cookieNames.session, baseCookie);
+
+        let redirectTo = '/';
+        try {
+          redirectTo = (await oidc.logoutUrl(idToken)) ?? '/';
+        } catch (err) {
+          logger.warn({ err: errMessage(err) }, 'could not build provider logout url');
+        }
+        return reply.code(303).redirect(redirectTo);
+      },
+    );
+  });
 }
 
 function errMessage(err: unknown): string {

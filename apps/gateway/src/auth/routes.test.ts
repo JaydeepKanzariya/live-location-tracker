@@ -135,4 +135,60 @@ describe('auth routes (unit)', () => {
     expect(res.headers['location']).toContain('http://idp.test/logout?id_token_hint=');
     expect(onSessionEnded).toHaveBeenCalledWith(sid);
   });
+
+  it('[A7] the form-body parser is scoped to /auth/logout: other POST routes still reject form bodies with 415 (CSRF defence in depth)', async () => {
+    const app = Fastify();
+    await app.register(fastifyCookie);
+    const oidc: OidcProvider = {
+      startLogin: async () => {
+        throw new Error('unused');
+      },
+      finishLogin: async () => {
+        throw new Error('unused');
+      },
+      logoutUrl: async () => null,
+    };
+
+    registerAuthRoutes(app, {
+      store: new FakeSessionStore(),
+      oidc,
+      logger: createLogger({ service: 'test', level: 'silent' }),
+      appBaseUrl: 'http://localhost:3000',
+      allowedOrigins: new Set([ORIGIN]),
+      cookieNames: { session: 'sid', loginState: 'oidc-state' },
+      secureCookies: false,
+      sessionMaxAgeMs: 3_600_000,
+      encryptionKey: '0'.repeat(64),
+      onSessionEnded: vi.fn(),
+    });
+    // Stands in for any POST route added later (e.g. Phase 4) outside the logout scope.
+    app.post('/api/some-future-route', async () => ({ ok: true }));
+
+    const formHeaders = { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' };
+
+    const other = await app.inject({
+      method: 'POST',
+      url: '/api/some-future-route',
+      headers: formHeaders,
+      payload: 'a=1',
+    });
+    expect(other.statusCode).toBe(415);
+
+    const logout = await app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      headers: formHeaders,
+      payload: '',
+    });
+    expect(logout.statusCode).toBe(303);
+
+    // Logout has no fields, so an oversized form body is refused rather than buffered.
+    const oversized = await app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      headers: formHeaders,
+      payload: 'x='.padEnd(4096, 'x'),
+    });
+    expect(oversized.statusCode).toBe(413);
+  });
 });
