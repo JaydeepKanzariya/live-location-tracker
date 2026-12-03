@@ -18,10 +18,10 @@ Real-time location sharing. Signed-in users share their position from the browse
 
 This repository holds two versions side by side:
 
-| Version                       | Where                                                             | State                                                                                                                 | Run it                                        |
-| ----------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.   | [Setup](#setup)                               |
-| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–2 (foundations, auth + gateway, pipelines) are done and merged; Phase 3 (frontend) is next. | [v1 development](#v1-development-in-progress) |
+| Version                       | Where                                                             | State                                                                                                                            | Run it                                        |
+| ----------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.              | [Setup](#setup)                               |
+| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–2 (foundations, auth + gateway, pipelines) are merged; Phase 3 (frontend) is built and awaiting merge. | [v1 development](#v1-development-in-progress) |
 
 - Plan: [`docs/plan/`](docs/plan/00-overview.md) (all of it in one file: [`docs/PLAN-COMPLETE.md`](docs/PLAN-COMPLETE.md))
 - Visual design rules: [`DESIGN.md`](DESIGN.md)
@@ -129,8 +129,8 @@ This table is the **v0 prototype**. v1 uses TypeScript, Fastify, Kafka 4.1 with 
 │   ├── gateway/                 Fastify OIDC BFF, Socket.IO gateway, plausibility & rate limits, broadcaster, GeoJSON history API
 │   ├── history-writer/          Kafka -> TimescaleDB batch writer (`location-db-writer`), Drizzle migrations, downsampling, DLQ
 │   ├── presence-projector/      Kafka -> Redis Lua presence view (`presence-projector`), compacted `user-last-location`, stale sweep
-│   ├── simulator/               synthetic rider generator (Phase 0 shell; expanded in Phase 3/4)
-│   └── web/                     React + Vite frontend (Phase 0 shell; built in Phase 3)
+│   ├── simulator/               synthetic rider generator (Phase 0 shell; expanded in Phase 4)
+│   └── web/                     React + Vite + Leaflet frontend ("Signal" design), Vitest unit tests, Playwright e2e
 ├── packages/
 │   ├── contracts/               Zod schemas for Kafka events + Socket.IO payloads (single source of truth)
 │   ├── config/                  typed env loading with production guards
@@ -378,14 +378,14 @@ Kafka is the hard part to host. Options:
 
 v1 rebuilds the same system as a TypeScript monorepo with production-grade pieces: Fastify, Redis-backed sessions and presence, TimescaleDB + PostGIS history, a React + Leaflet frontend, OpenTelemetry and full test levels. The plan is in [`docs/plan/`](docs/plan/00-overview.md) and progress in [`docs/STATUS.md`](docs/STATUS.md).
 
-| Phase                | Scope                                                                           | State                                                       |
-| -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| 0 · Foundations      | workspace, shared packages, Compose infra, CI                                   | **Done** (PR #0 / `6787cb6`; CI green)                      |
-| 1 · Auth + gateway   | OIDC BFF, Socket.IO auth, validation, dedupe, rate limit, producer, broadcaster | **Done** (PR #1 / `68b83c1`; CI green)                      |
-| 2 · Pipelines        | history-writer, presence-projector, DLQ, history API, hardening                 | **Done** (PR #2 / `ab3ce63`; Phase 2.1 hardening in review) |
-| 3 · Frontend         | React + Vite + Leaflet, the "Signal" design                                     | Next                                                        |
-| 4 · Production-grade | tracing, dashboards, Docker images, HTTPS deploy, load test                     | Planned                                                     |
-| 5 · Ship             | final README, demo                                                              | Planned                                                     |
+| Phase                | Scope                                                                           | State                                                     |
+| -------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 0 · Foundations      | workspace, shared packages, Compose infra, CI                                   | **Done** (PR #0 / `6787cb6`; CI green)                    |
+| 1 · Auth + gateway   | OIDC BFF, Socket.IO auth, validation, dedupe, rate limit, producer, broadcaster | **Done** (PR #1 / `68b83c1`; CI green)                    |
+| 2 · Pipelines        | history-writer, presence-projector, DLQ, history API, hardening                 | **Done** (PR #2 / `ab3ce63`; hardening PR #3 / `b7705f0`) |
+| 3 · Frontend         | React + Vite + Leaflet, the "Signal" design                                     | **Built** on `phase-3/frontend`; awaiting PR and CI       |
+| 4 · Production-grade | tracing, dashboards, Docker images, HTTPS deploy, load test                     | Planned                                                   |
+| 5 · Ship             | final README, demo                                                              | Planned                                                   |
 
 **Commands** (npm workspaces + Turborepo; Node ≥ 22.9):
 
@@ -405,10 +405,22 @@ npm run v1:infra:up                                    # Kafka 4, Kafka UI, Keyc
 npm run v1:infra:smoke                                 # checks topics (partitions/retention/compaction), Keycloak, Redis, Postgres, Kafka UI
 npm run v1:db:migrate                                  # one-shot Drizzle migration (Timescale + PostGIS)
 npm run test:stack -w @llt/gateway                     # real Keycloak + Kafka + workers + 60s DB outage + Kafka UI lag
+npm run test:e2e                                       # Playwright: alice + bob through real Keycloak; needs infra up, v1:build and v1:db:migrate first
 npm run v1:infra:down
 ```
 
-CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build, v1 unit tests, prototype safety-net tests, gitleaks secret scanning, all three Testcontainers integration suites, Drizzle migrations, the full-stack Compose suite (`test:stack` on `confluent`), and the infrastructure smoke test on every push and PR to `main`.
+**Run the v1 app locally** (after `npm run v1:infra:up` and `npm run v1:db:migrate`; `.env` copied from `.env.example`, where `APP_BASE_URL` is `http://localhost:5173`). Use one terminal each:
+
+```bash
+npm run dev -w @llt/gateway             # API + Socket.IO on :3000
+npm run dev -w @llt/presence-projector  # Redis presence + stale sweep
+npm run dev -w @llt/history-writer      # Kafka -> TimescaleDB
+npm run dev -w @llt/web                 # open http://localhost:5173
+```
+
+In dev, Vite serves the app on `:5173` and proxies `/auth`, `/api` and `/socket.io` to the gateway on `:3000`, so the browser sees a single origin and the HttpOnly session cookie stays first-party. Sign in as `alice` / `alice` in one window and `bob` / `bob` in an incognito window, then switch on **Share live location** in each.
+
+CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build, v1 unit tests, prototype safety-net tests, gitleaks secret scanning, all three Testcontainers integration suites, Drizzle migrations, the full-stack Compose suite (`test:stack` on `confluent`), and the infrastructure smoke test on every push and PR to `main`. The Playwright suite (`test:e2e`) is run locally and is not in CI yet.
 
 Key v1 rules (from [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md)):
 

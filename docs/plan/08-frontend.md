@@ -166,7 +166,7 @@ These values first differed between this part and other plan files. **Resolved 2
 | Heartbeat when stationary | 15 s | ✅ [05](05-realtime-gateway.md) updated |
 | Stale thresholds | peers fade at 25 s, server removes at 30 s, client removes at 35 s (backstop) | ✅ consistent; in `DEFAULT_TIMINGS` and `.env.example` |
 | History endpoint | `GET /api/locations/history?window=30m` (also `from&to&limit`); `DELETE` for erasure | ✅ [06](06-auth-security.md) and [07](07-data-storage.md) updated |
-| Session endpoint | `/api/auth/me` in v1 | the v0 prototype keeps `/api/me`; no change needed |
+| Session endpoint | `/auth/me` in v1 (the gateway code; this plan originally said `/api/auth/me`) | the v0 prototype keeps `/api/me`; no change needed |
 
 Note that a 15 s heartbeat against a 30 s server threshold tolerates only one missed heartbeat. If that proves flaky in testing, lower the heartbeat to 10 s rather than raising the threshold.
 
@@ -275,7 +275,7 @@ App scale (fixed, because it is a tool UI, not a marketing page): **11 / 12 / 13
   };
   // attribution: '© OpenStreetMap contributors © CARTO'
   ```
-  Check CARTO's current usage terms before production use. Stadia *Alidade Smooth Dark* is a good alternative but needs an account and API key outside localhost; MapTiler is another keyed option for high-traffic deployments.
+  **Update 2026-12-03:** CARTO's anonymous raster URLs now return watermarked "API key required" tiles, so v1 ships Esri World Dark/Light Gray Canvas + Reference labels instead (see `docs/STATUS.md`). Check the provider's usage terms before production use. Stadia *Alidade Smooth Dark* is a good alternative but needs an account and API key outside localhost; MapTiler is another keyed option for high-traffic deployments.
 - **Reduce tile contrast:** `filter: saturate(.85) brightness(.95)` on the tile pane in dark mode so markers carry the colour.
 - **Marker anatomy:**
   - *Peer:* 32 px circle, initials, 2 px ring in the peer hue, small heading cone when `heading` exists, name label appears on hover/focus (not permanently, to avoid clutter).
