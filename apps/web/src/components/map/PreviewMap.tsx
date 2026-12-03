@@ -152,7 +152,7 @@ function LoginPreviewDots() {
 export function PreviewMap({ theme = 'dark' }: { theme?: ThemeMode }) {
   return (
     <div
-      className={`fixed inset-0 h-[100dvh] w-screen ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
+      className={`fixed inset-0 z-0 isolate h-[100dvh] w-screen ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
       data-testid="preview-map-container"
     >
       <MapContainer

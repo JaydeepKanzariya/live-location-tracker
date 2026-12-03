@@ -30,7 +30,7 @@ export interface LiveMapProps {
 export function LiveMap({ theme, user, cameraRef, historyVisible, historyData }: LiveMapProps) {
   return (
     <div
-      className={`fixed inset-0 h-[100dvh] w-screen ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
+      className={`fixed inset-0 z-0 isolate h-[100dvh] w-screen ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
       data-testid="live-map-container"
     >
       <MapContainer
