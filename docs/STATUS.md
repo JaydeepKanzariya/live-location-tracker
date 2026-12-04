@@ -5,11 +5,11 @@
 - **Phase 1 (Auth + gateway): DONE 2026-12-01.** PR #1 merged to `main` (commit `68b83c1`). Real login as `alice` through Keycloak verified in a browser by the owner.
 - **Phase 2 (Pipelines: history-writer, presence-projector, history API): DONE 2026-12-02.** Merged to `main` via PR #2 on 2026-12-02 (merge commit `ab3ce63`), CI green including `test:stack`.
 - **Phase 2.1 (Hardening): DONE 2026-12-02.** Merged to `main` via PR #3 (commit `b7705f0`).
-- **Phase 3 (Frontend): IN REVIEW** on branch `phase-3/frontend`.
+- **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 
 ---
 
-## Phase 3 Frontend (on `phase-3/frontend`)
+## Phase 3 Frontend (merged via PR #4, `ebdc20f`)
 
 ### What was built
 1. **Signal visual system (`apps/web/src/styles/signal.css`, `apps/web/src/components/`):**
