@@ -6,6 +6,8 @@ data/
 dist/
 .turbo/
 coverage/
+playwright-report/
+test-results/
 *.log
 .DS_Store
 

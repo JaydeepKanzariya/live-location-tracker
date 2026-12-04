@@ -133,14 +133,17 @@ describe('@llt/config', () => {
       const prod = loadConfig(GatewayEnvSchema, realSecrets).INSTANCE_ID;
       expect(prod).toBe(hostname());
       expect(prod).not.toBe('gateway-1');
-      expect(loadConfig(GatewayEnvSchema, { ...realSecrets, INSTANCE_ID: 'pod-7' }).INSTANCE_ID).toBe(
-        'pod-7',
-      );
+      expect(
+        loadConfig(GatewayEnvSchema, { ...realSecrets, INSTANCE_ID: 'pod-7' }).INSTANCE_ID,
+      ).toBe('pod-7');
     });
 
     it('rejects a SESSION_SECRET shorter than 32 characters in production', () => {
       expect(() =>
-        loadConfig(GatewayEnvSchema, { ...realSecrets, SESSION_SECRET: 'only-24-characters-long!' }),
+        loadConfig(GatewayEnvSchema, {
+          ...realSecrets,
+          SESSION_SECRET: 'only-24-characters-long!',
+        }),
       ).toThrow(/SESSION_SECRET must be at least 32/);
       // ...but the short one is still fine in development
       expect(loadConfig(GatewayEnvSchema, { SESSION_SECRET: 'short-dev-secret' }).PORT).toBe(3000);
@@ -255,8 +258,8 @@ describe('@llt/config', () => {
     expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true);
     expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
     expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
-    expect(loadConfig(GatewayEnvSchema, { TRUST_PROXY: '127.0.0.1, 10.0.0.0/8' }).TRUST_PROXY).toEqual(
-      ['127.0.0.1', '10.0.0.0/8'],
-    );
+    expect(
+      loadConfig(GatewayEnvSchema, { TRUST_PROXY: '127.0.0.1, 10.0.0.0/8' }).TRUST_PROXY,
+    ).toEqual(['127.0.0.1', '10.0.0.0/8']);
   });
 });

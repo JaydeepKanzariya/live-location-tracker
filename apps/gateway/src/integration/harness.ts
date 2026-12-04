@@ -147,8 +147,11 @@ export class TestEnv {
       redirect: 'manual',
       headers: { cookie: stateCookie },
     });
-    const session = cookieHeader(cb.headers.getSetCookie()).split('; ').find((c) => c.startsWith('sid='));
-    if (!session) throw new Error(`login as ${who} failed: ${cb.status} ${cb.headers.get('location')}`);
+    const session = cookieHeader(cb.headers.getSetCookie())
+      .split('; ')
+      .find((c) => c.startsWith('sid='));
+    if (!session)
+      throw new Error(`login as ${who} failed: ${cb.status} ${cb.headers.get('location')}`);
     return session;
   }
 
@@ -190,7 +193,10 @@ export function cookieHeader(setCookies: string[]): string {
 
 export function once(socket: ClientSocket, event: string, timeoutMs = 5_000): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`timed out waiting for "${event}"`)), timeoutMs);
+    const timer = setTimeout(
+      () => reject(new Error(`timed out waiting for "${event}"`)),
+      timeoutMs,
+    );
     // The events used here are a mix of reserved and custom ones; the client types are loose enough.
     (socket as Socket).once(event, (...args: unknown[]) => {
       clearTimeout(timer);

@@ -162,20 +162,24 @@ export function createLocationPipeline(deps: LocationPipelineDeps) {
         },
       });
       // Update `loc:last:<sub>` ONLY after Kafka acknowledged the accepted update.
-      await plausibility.setLast(user.sub, currentPos).catch((err: unknown) =>
-        deps.logger.warn(
-          { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
-          'could not save last accepted position in plausibility store',
-        ),
-      );
+      await plausibility
+        .setLast(user.sub, currentPos)
+        .catch((err: unknown) =>
+          deps.logger.warn(
+            { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
+            'could not save last accepted position in plausibility store',
+          ),
+        );
       // It is in Kafka now. If remembering that fails, the id just stays "pending" until its
       // short TTL ends, so do not turn a produced update into an error for the client.
-      await deps.dedupe.complete(user.sub, update.eventId).catch((err: unknown) =>
-        deps.logger.warn(
-          { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
-          'could not mark update as done in dedupe store',
-        ),
-      );
+      await deps.dedupe
+        .complete(user.sub, update.eventId)
+        .catch((err: unknown) =>
+          deps.logger.warn(
+            { user: hashUserId(user.sub), err: err instanceof Error ? err.message : String(err) },
+            'could not mark update as done in dedupe store',
+          ),
+        );
       return { ok: true, partition: result.partition, offset: result.offset };
     } catch (err) {
       await deps.dedupe.release(user.sub, update.eventId).catch(() => undefined);

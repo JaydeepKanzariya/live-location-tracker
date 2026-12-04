@@ -52,7 +52,11 @@ describe('location pipeline', () => {
     const payload = validPayload();
     const ack = await handle(alice, payload);
 
-    expect(ack).toMatchObject({ ok: true, partition: expect.any(Number), offset: expect.any(String) });
+    expect(ack).toMatchObject({
+      ok: true,
+      partition: expect.any(Number),
+      offset: expect.any(String),
+    });
     expect(received).toHaveLength(1);
     expect(received[0]?.key).toBe('alice-sub');
     const event = LocationUpdatedEventSchema.parse(JSON.parse(received[0]?.value ?? ''));
@@ -63,7 +67,7 @@ describe('location pipeline', () => {
     expect(received[0]?.headers['event-type']).toBe('location.updated');
   });
 
-  it('SPOOFING: a payload that carries someone else\'s userId is rejected and nothing is produced', async () => {
+  it("SPOOFING: a payload that carries someone else's userId is rejected and nothing is produced", async () => {
     const { handle, received } = await setup();
     const ack = await handle(alice, validPayload({ userId: 'bob-sub' }));
     expect(ack).toEqual({ ok: false, code: 'INVALID_PAYLOAD' });
@@ -98,11 +102,14 @@ describe('location pipeline', () => {
     expect(received).toHaveLength(0);
   });
 
-  it.each([null, undefined, 'text', 42, []])('INVALID: non-object payload %j is rejected', async (p) => {
-    const { handle, received } = await setup();
-    expect(await handle(alice, p)).toEqual({ ok: false, code: 'INVALID_PAYLOAD' });
-    expect(received).toHaveLength(0);
-  });
+  it.each([null, undefined, 'text', 42, []])(
+    'INVALID: non-object payload %j is rejected',
+    async (p) => {
+      const { handle, received } = await setup();
+      expect(await handle(alice, p)).toEqual({ ok: false, code: 'INVALID_PAYLOAD' });
+      expect(received).toHaveLength(0);
+    },
+  );
 
   it('RATE LIMIT: 5 updates at once -> 3 accepted (burst), 2 RATE_LIMITED with retryAfterMs', async () => {
     const { handle, received } = await setup();
@@ -140,7 +147,9 @@ describe('location pipeline', () => {
 
   it('AGE: exactly at the max age is accepted, one millisecond older is not', async () => {
     const { handle, received } = await setup();
-    expect(await handle(alice, validPayload({ occurredAt: NOW - 60_000 }))).toMatchObject({ ok: true });
+    expect(await handle(alice, validPayload({ occurredAt: NOW - 60_000 }))).toMatchObject({
+      ok: true,
+    });
     expect(await handle(alice, validPayload({ occurredAt: NOW - 60_001 }))).toEqual({
       ok: false,
       code: 'INVALID_PAYLOAD',
@@ -187,7 +196,7 @@ describe('location pipeline', () => {
     expect(received).toHaveLength(1);
   });
 
-  it('SCOPE: dedupe ids belong to one user, so bob cannot use alice\'s eventId to block or probe her', async () => {
+  it("SCOPE: dedupe ids belong to one user, so bob cannot use alice's eventId to block or probe her", async () => {
     const { handle, received } = await setup();
     const payload = validPayload();
     expect(await handle(alice, payload)).toMatchObject({ ok: true, partition: expect.any(Number) });
@@ -212,7 +221,10 @@ describe('location pipeline', () => {
       logger: createLogger({ service: 'test', level: 'silent' }),
       now: () => NOW,
     });
-    expect(await handle(alice, validPayload())).toMatchObject({ ok: true, partition: expect.any(Number) });
+    expect(await handle(alice, validPayload())).toMatchObject({
+      ok: true,
+      partition: expect.any(Number),
+    });
   });
 
   it('UNAVAILABLE: when the dedupe store itself fails the client gets UNAVAILABLE and nothing is produced', async () => {
@@ -268,7 +280,9 @@ describe('location pipeline', () => {
       });
 
       // 1. First update (no previous position) passes and saves loc:last:alice-sub
-      expect(await handle(alice, validPayload({ lat: 0, lng: 0, occurredAt: clock }))).toMatchObject({
+      expect(
+        await handle(alice, validPayload({ lat: 0, lng: 0, occurredAt: clock })),
+      ).toMatchObject({
         ok: true,
       });
       expect(await plausibility.getLast(alice.sub)).toEqual({ lat: 0, lng: 0, receivedAt: clock });

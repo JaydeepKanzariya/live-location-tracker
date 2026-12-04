@@ -195,10 +195,7 @@ export class PresenceProjector {
         return;
       }
       if (validated.data.type === 'presence.offline') {
-        await this.options.store.removeIfNotNewer(
-          validated.data.userId,
-          validated.data.occurredAt,
-        );
+        await this.options.store.removeIfNotNewer(validated.data.userId, validated.data.occurredAt);
       }
     }
   }

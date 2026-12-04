@@ -75,8 +75,14 @@ describe('Confluent security config', () => {
 
 describe('toPublishResult', () => {
   it('returns partition and offset from a real send result', () => {
-    expect(toPublishResult({ partition: 1, baseOffset: '7' }, 't')).toEqual({ partition: 1, offset: '7' });
-    expect(toPublishResult({ partition: 0, offset: '3' }, 't')).toEqual({ partition: 0, offset: '3' });
+    expect(toPublishResult({ partition: 1, baseOffset: '7' }, 't')).toEqual({
+      partition: 1,
+      offset: '7',
+    });
+    expect(toPublishResult({ partition: 0, offset: '3' }, 't')).toEqual({
+      partition: 0,
+      offset: '3',
+    });
   });
 
   it('throws instead of inventing "partition 0, offset 0"', () => {

@@ -118,7 +118,9 @@ export function isPermanentDbError(err: unknown): boolean {
 function formatPermanentDbError(err: unknown): string {
   const sqlState = extractSqlState(err);
   const message = err instanceof Error ? err.message : String(err);
-  return sqlState ? `permanent db error (${sqlState}): ${message}` : `permanent db error: ${message}`;
+  return sqlState
+    ? `permanent db error (${sqlState}): ${message}`
+    : `permanent db error: ${message}`;
 }
 
 interface ValidatedRecord {

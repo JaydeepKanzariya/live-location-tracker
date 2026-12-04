@@ -222,7 +222,11 @@ describe('Broadcaster', () => {
 
     expect(emitted.filter((e) => e.event === 'location:batch')).toHaveLength(0);
     expect(emitted.filter((e) => e.event === 'user:offline')).toEqual([
-      { room: 'authenticated', event: 'user:offline', payload: { userId: 'alice', reason: 'stopped' } },
+      {
+        room: 'authenticated',
+        event: 'user:offline',
+        payload: { userId: 'alice', reason: 'stopped' },
+      },
       { room: 'authenticated', event: 'user:offline', payload: { userId: 'bob', reason: 'stale' } },
     ]);
     expect(lateNowBroadcaster.emitted).toHaveLength(0);
@@ -230,7 +234,11 @@ describe('Broadcaster', () => {
   });
 
   it('drops in-flight location-updates received at or before presence.offline occurredAt, then accepts newer updates', async () => {
-    const { bus, broadcaster, emitted } = await setup('broadcaster-offline-race', undefined, 10_000);
+    const { bus, broadcaster, emitted } = await setup(
+      'broadcaster-offline-race',
+      undefined,
+      10_000,
+    );
 
     // 1. Offline arrives first from presence-events at t=8_000.
     await bus.publish({

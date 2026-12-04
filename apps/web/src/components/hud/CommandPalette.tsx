@@ -1,0 +1,185 @@
+import type { SessionUser } from '@llt/contracts';
+import * as Dialog from '@radix-ui/react-dialog';
+import { Command } from 'cmdk';
+import { Crosshair, History, Moon, Radio, Route, Search, Sun, User } from 'lucide-react';
+import { usePresenceStore } from '../../store/usePresenceStore.js';
+import { useUiStore } from '../../store/useUiStore.js';
+
+export interface CommandPaletteProps {
+  user: SessionUser;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  simulatorEnabled: boolean;
+  onFlyToPeer: (userId: string, lat: number, lng: number) => void;
+  onRecenter: () => void;
+  onToggleSharing: () => void;
+  onToggleHistory: () => void;
+  onToggleTheme: () => void;
+  onToggleSimulator: () => void;
+}
+
+export default function CommandPalette({
+  user,
+  open,
+  onOpenChange,
+  simulatorEnabled,
+  onFlyToPeer,
+  onRecenter,
+  onToggleSharing,
+  onToggleHistory,
+  onToggleTheme,
+  onToggleSimulator,
+}: CommandPaletteProps) {
+  const peers = usePresenceStore((s) => s.peers);
+  const isSharing = usePresenceStore((s) => s.isSharing);
+  const selfLocal = usePresenceStore((s) => s.selfLocal);
+  const theme = useUiStore((s) => s.theme);
+  const historyVisible = useUiStore((s) => s.historyVisible);
+  const simulatorActive = useUiStore((s) => s.simulatorActive);
+
+  const otherPeers = Object.values(peers).filter((p) => p.entry.userId !== user.sub);
+
+  const run = (fn: () => void) => {
+    onOpenChange(false);
+    fn();
+  };
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay
+          className="fixed inset-0 z-[800]"
+          style={{ backgroundColor: 'rgb(10 11 13 / 0.65)' }}
+        />
+        <Dialog.Content
+          data-testid="command-palette"
+          aria-label="Command palette"
+          className="signal-solid signal-noise fixed top-[18%] left-1/2 z-[810] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 overflow-hidden rounded-2xl p-0"
+        >
+          <Dialog.Title className="sr-only">Command palette</Dialog.Title>
+          <Dialog.Description className="sr-only">
+            Jump to a live user, toggle location sharing, or change map controls.
+          </Dialog.Description>
+          <Command label="Command palette" className="flex flex-col">
+            <div
+              className="flex items-center gap-2.5 border-b px-4 py-3"
+              style={{ borderColor: 'var(--border)' }}
+            >
+              <Search
+                size={16}
+                strokeWidth={1.5}
+                style={{ color: 'var(--text-muted)' }}
+                aria-hidden="true"
+              />
+              <Command.Input
+                autoFocus
+                placeholder="Jump to a user or run a command…"
+                className="w-full bg-transparent text-[14px] outline-none"
+                style={{ color: 'var(--text)', border: 'none' }}
+              />
+            </div>
+
+            <Command.List className="max-h-[320px] overflow-y-auto p-2">
+              <Command.Empty
+                className="px-3 py-6 text-center text-[13px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                No matching users or actions.
+              </Command.Empty>
+
+              {otherPeers.length > 0 && (
+                <Command.Group
+                  heading="Live users"
+                  className="px-1 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+                >
+                  {otherPeers.map((peer) => (
+                    <Command.Item
+                      key={peer.entry.userId}
+                      value={`${peer.entry.displayName} ${peer.entry.userId}`}
+                      onSelect={() =>
+                        run(() => onFlyToPeer(peer.entry.userId, peer.entry.lat, peer.entry.lng))
+                      }
+                      className="flex cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      <span className="flex items-center gap-2">
+                        <User size={15} strokeWidth={1.5} aria-hidden="true" />
+                        <span>{peer.entry.displayName}</span>
+                      </span>
+                      <span
+                        className="font-mono-tabular text-[11px]"
+                        style={{ color: peer.isStale ? 'var(--warn)' : 'var(--text-muted)' }}
+                      >
+                        {peer.isStale ? 'Idle' : 'Fly to'}
+                      </span>
+                    </Command.Item>
+                  ))}
+                </Command.Group>
+              )}
+
+              <Command.Group
+                heading="Actions"
+                className="px-1 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+              >
+                <Command.Item
+                  onSelect={() => run(onToggleSharing)}
+                  className="flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                  style={{ color: 'var(--text)' }}
+                >
+                  <Radio size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{isSharing ? 'Stop sharing live location' : 'Share live location'}</span>
+                </Command.Item>
+
+                {selfLocal && (
+                  <Command.Item
+                    onSelect={() => run(onRecenter)}
+                    className="flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                    style={{ color: 'var(--text)' }}
+                  >
+                    <Crosshair size={15} strokeWidth={1.5} aria-hidden="true" />
+                    <span>Re-center camera on me</span>
+                  </Command.Item>
+                )}
+
+                <Command.Item
+                  onSelect={() => run(onToggleHistory)}
+                  className="flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                  style={{ color: 'var(--text)' }}
+                >
+                  <History size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>{historyVisible ? 'Hide my history trail' : 'Show my history trail'}</span>
+                </Command.Item>
+
+                <Command.Item
+                  onSelect={() => run(onToggleTheme)}
+                  className="flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                  style={{ color: 'var(--text)' }}
+                >
+                  {theme === 'dark' ? (
+                    <Sun size={15} strokeWidth={1.5} aria-hidden="true" />
+                  ) : (
+                    <Moon size={15} strokeWidth={1.5} aria-hidden="true" />
+                  )}
+                  <span>Switch to {theme === 'dark' ? 'light' : 'dark'} theme</span>
+                </Command.Item>
+
+                {simulatorEnabled && (
+                  <Command.Item
+                    onSelect={() => run(onToggleSimulator)}
+                    className="flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                    style={{ color: 'var(--text)' }}
+                  >
+                    <Route size={15} strokeWidth={1.5} aria-hidden="true" />
+                    <span>
+                      {simulatorActive ? 'Stop route simulator' : 'Start route simulator'}
+                    </span>
+                  </Command.Item>
+                )}
+              </Command.Group>
+            </Command.List>
+          </Command>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

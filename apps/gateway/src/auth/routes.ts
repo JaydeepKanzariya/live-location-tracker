@@ -91,146 +91,160 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     '/auth/login',
     ipRateLimitConfig,
     async (request: FastifyRequest, reply: FastifyReply) => {
-    const { returnTo } = request.query as { returnTo?: string };
-    try {
-      const login = await oidc.startLogin();
-      await store.savePending(login.state, {
-        codeVerifier: login.codeVerifier,
-        nonce: login.nonce,
-        returnTo: safeReturnTo(returnTo),
-      });
-      // Binds this login attempt to THIS browser. Without it, an attacker could start a login
-      // themselves and trick a victim into finishing it ("login CSRF").
-      reply.setCookie(cookieNames.loginState, login.state, { ...baseCookie, maxAge: 600 });
-      return reply.redirect(login.url);
-    } catch (err) {
-      logger.error({ err: errMessage(err) }, 'could not start login');
-      return reply.code(503).send({ error: 'identity_provider_unavailable' });
-    }
-  });
+      const { returnTo } = request.query as { returnTo?: string };
+      try {
+        const login = await oidc.startLogin();
+        await store.savePending(login.state, {
+          codeVerifier: login.codeVerifier,
+          nonce: login.nonce,
+          returnTo: safeReturnTo(returnTo),
+        });
+        // Binds this login attempt to THIS browser. Without it, an attacker could start a login
+        // themselves and trick a victim into finishing it ("login CSRF").
+        reply.setCookie(cookieNames.loginState, login.state, { ...baseCookie, maxAge: 600 });
+        return reply.redirect(login.url);
+      } catch (err) {
+        logger.error({ err: errMessage(err) }, 'could not start login');
+        return reply.code(503).send({ error: 'identity_provider_unavailable' });
+      }
+    },
+  );
 
   // Step 2: the IdP redirects back with ?code=...&state=...
   app.get(
     '/auth/callback',
     ipRateLimitConfig,
     async (request: FastifyRequest, reply: FastifyReply) => {
-    const fail = (reason: string) => {
-      reply.clearCookie(cookieNames.loginState, baseCookie);
-      return reply.redirect(`/?error=${reason}`);
-    };
+      const fail = (reason: string) => {
+        reply.clearCookie(cookieNames.loginState, baseCookie);
+        return reply.redirect(`/?error=${reason}`);
+      };
 
-    const query = request.query as { state?: string; error?: string };
-    if (query.error || !query.state) return fail('login_failed');
-    if (request.cookies[cookieNames.loginState] !== query.state) return fail('login_failed');
+      const query = request.query as { state?: string; error?: string };
+      if (query.error || !query.state) return fail('login_failed');
+      if (request.cookies[cookieNames.loginState] !== query.state) return fail('login_failed');
 
-    const pending = await store.takePending(query.state); // one-time use
-    if (!pending) return fail('login_expired');
+      const pending = await store.takePending(query.state); // one-time use
+      if (!pending) return fail('login_expired');
 
-    try {
-      const callbackUrl = new URL(request.url, deps.appBaseUrl);
-      const result = await oidc.finishLogin(callbackUrl, {
-        state: query.state,
-        codeVerifier: pending.codeVerifier,
-        nonce: pending.nonce,
-      });
-
-      // Mirror user identity into Postgres (`users` table) in the background (NOT awaited on the
-      // login redirect path) raced against a short deadline so neither a stopped nor a hung
-      // Postgres connection can ever delay or break login (A2 / Exit Check 2).
-      if (deps.db) {
-        const db = deps.db;
-        const upsertDeadlineMs = deps.upsertTimeoutMs ?? 500;
-        let timeoutHandle: NodeJS.Timeout | undefined;
-        const deadline = new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(
-            () => reject(new Error(`upsertUser timed out after ${upsertDeadlineMs}ms`)),
-            upsertDeadlineMs,
-          );
-          timeoutHandle.unref();
+      try {
+        const callbackUrl = new URL(request.url, deps.appBaseUrl);
+        const result = await oidc.finishLogin(callbackUrl, {
+          state: query.state,
+          codeVerifier: pending.codeVerifier,
+          nonce: pending.nonce,
         });
-        void Promise.race([
-          db.upsertUser({
-            id: result.user.sub,
-            issuer: result.issuer ?? deps.defaultIssuer ?? 'unknown',
-            displayName: result.user.displayName,
-            email: result.user.email,
-          }),
-          deadline,
-        ])
-          .catch((dbErr: unknown) => {
-            logger.warn(
-              { user: hashUserId(result.user.sub), err: errMessage(dbErr) },
-              'could not upsert user in postgres at login; session created anyway',
+
+        // Mirror user identity into Postgres (`users` table) in the background (NOT awaited on the
+        // login redirect path) raced against a short deadline so neither a stopped nor a hung
+        // Postgres connection can ever delay or break login (A2 / Exit Check 2).
+        if (deps.db) {
+          const db = deps.db;
+          const upsertDeadlineMs = deps.upsertTimeoutMs ?? 500;
+          let timeoutHandle: NodeJS.Timeout | undefined;
+          const deadline = new Promise<never>((_resolve, reject) => {
+            timeoutHandle = setTimeout(
+              () => reject(new Error(`upsertUser timed out after ${upsertDeadlineMs}ms`)),
+              upsertDeadlineMs,
             );
-          })
-          .finally(() => {
-            if (timeoutHandle) clearTimeout(timeoutHandle);
+            timeoutHandle.unref();
           });
+          void Promise.race([
+            db.upsertUser({
+              id: result.user.sub,
+              issuer: result.issuer ?? deps.defaultIssuer ?? 'unknown',
+              displayName: result.user.displayName,
+              email: result.user.email,
+            }),
+            deadline,
+          ])
+            .catch((dbErr: unknown) => {
+              logger.warn(
+                { user: hashUserId(result.user.sub), err: errMessage(dbErr) },
+                'could not upsert user in postgres at login; session created anyway',
+              );
+            })
+            .finally(() => {
+              if (timeoutHandle) clearTimeout(timeoutHandle);
+            });
+        }
+
+        // A brand-new session id is issued here, after login (prevents session fixation).
+        const sessionId = await store.create({
+          user: result.user,
+          idToken: result.idToken,
+          refreshTokenEnc: result.refreshToken
+            ? encryptSecret(result.refreshToken, deps.encryptionKey)
+            : null,
+        });
+        reply.clearCookie(cookieNames.loginState, baseCookie);
+        reply.setCookie(cookieNames.session, sessionId, {
+          ...baseCookie,
+          maxAge: Math.floor(deps.sessionMaxAgeMs / 1000),
+        });
+        logger.info({ user: hashUserId(result.user.sub) }, 'user logged in');
+        return reply.redirect(pending.returnTo);
+      } catch (err) {
+        logger.warn({ err: errMessage(err) }, 'login callback failed');
+        return fail('login_failed');
       }
-
-      // A brand-new session id is issued here, after login (prevents session fixation).
-      const sessionId = await store.create({
-        user: result.user,
-        idToken: result.idToken,
-        refreshTokenEnc: result.refreshToken
-          ? encryptSecret(result.refreshToken, deps.encryptionKey)
-          : null,
-      });
-      reply.clearCookie(cookieNames.loginState, baseCookie);
-      reply.setCookie(cookieNames.session, sessionId, {
-        ...baseCookie,
-        maxAge: Math.floor(deps.sessionMaxAgeMs / 1000),
-      });
-      logger.info({ user: hashUserId(result.user.sub) }, 'user logged in');
-      return reply.redirect(pending.returnTo);
-    } catch (err) {
-      logger.warn({ err: errMessage(err) }, 'login callback failed');
-      return fail('login_failed');
-    }
-  });
-
-  // Who am I? 401 when there is no valid session. The web app uses this to decide what to show.
-  app.get(
-    '/auth/me',
-    userRateLimitConfig,
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const session = await sessionFromRequest(request, store, cookieNames.session);
-      if (!session) return reply.code(401).send({ error: 'unauthenticated' });
-      reply.header('Cache-Control', 'no-store');
-      return { user: session.record.user };
     },
   );
+
+  // Who am I? 401 when there is no valid session. The web app uses this to decide what to show.
+  app.get('/auth/me', userRateLimitConfig, async (request: FastifyRequest, reply: FastifyReply) => {
+    const session = await sessionFromRequest(request, store, cookieNames.session);
+    if (!session) return reply.code(401).send({ error: 'unauthenticated' });
+    reply.header('Cache-Control', 'no-store');
+    return { user: session.record.user };
+  });
 
   // POST + Origin check: a cross-site page cannot log users out (CSRF).
   // Responds with 303 See Other + Location so the browser navigates directly and frontend JS
   // never sees `id_token_hint` in a JSON body (Non-Negotiable Rule #7).
-  app.post(
-    '/auth/logout',
-    userRateLimitConfig,
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
-        return reply.code(403).send({ error: 'forbidden_origin' });
-      }
-      const id = request.cookies[cookieNames.session];
-      let idToken: string | null = null;
-      if (id) {
-        const record = await store.peek(id);
-        idToken = record?.idToken ?? null;
-        await store.destroy(id);
-        deps.onSessionEnded(store.roomId(id));
-        if (record) logger.info({ user: hashUserId(record.user.sub) }, 'user logged out');
-      }
-      reply.clearCookie(cookieNames.session, baseCookie);
+  //
+  // WHY a separate encapsulated scope: the web app logs out with a plain HTML
+  // <form method="POST">, which sends application/x-www-form-urlencoded. Fastify rejects that
+  // content type with 415 unless a parser is registered. Registering the parser only inside this
+  // scope keeps every OTHER POST route rejecting form bodies, so a future route that forgets an
+  // Origin check is still not reachable by a cross-site HTML form (CSRF defence in depth).
+  void app.register(async (logoutScope) => {
+    logoutScope.addContentTypeParser(
+      'application/x-www-form-urlencoded',
+      { parseAs: 'string', bodyLimit: 1024 }, // logout has no fields; refuse large bodies
+      (_req, _body, done) => {
+        done(null, {}); // the body is never read
+      },
+    );
 
-      let redirectTo = '/';
-      try {
-        redirectTo = (await oidc.logoutUrl(idToken)) ?? '/';
-      } catch (err) {
-        logger.warn({ err: errMessage(err) }, 'could not build provider logout url');
-      }
-      return reply.code(303).redirect(redirectTo);
-    },
-  );
+    logoutScope.post(
+      '/auth/logout',
+      userRateLimitConfig,
+      async (request: FastifyRequest, reply: FastifyReply) => {
+        if (!isAllowedOrigin(request.headers.origin, deps.allowedOrigins)) {
+          return reply.code(403).send({ error: 'forbidden_origin' });
+        }
+        const id = request.cookies[cookieNames.session];
+        let idToken: string | null = null;
+        if (id) {
+          const record = await store.peek(id);
+          idToken = record?.idToken ?? null;
+          await store.destroy(id);
+          deps.onSessionEnded(store.roomId(id));
+          if (record) logger.info({ user: hashUserId(record.user.sub) }, 'user logged out');
+        }
+        reply.clearCookie(cookieNames.session, baseCookie);
+
+        let redirectTo = '/';
+        try {
+          redirectTo = (await oidc.logoutUrl(idToken)) ?? '/';
+        } catch (err) {
+          logger.warn({ err: errMessage(err) }, 'could not build provider logout url');
+        }
+        return reply.code(303).redirect(redirectTo);
+      },
+    );
+  });
 }
 
 function errMessage(err: unknown): string {

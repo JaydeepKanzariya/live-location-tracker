@@ -2,11 +2,13 @@ node_modules/
 dist/
 .turbo/
 coverage/
+playwright-report/
+test-results/
 package-lock.json
 docs/
-src/
-public/
-test/
-scripts/
+/src/
+/public/
+/test/
+/scripts/
 docker-compose.yml
 DESIGN.md

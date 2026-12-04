@@ -2,22 +2,18 @@ import { hostname } from 'node:os';
 import { DEFAULT_TIMINGS, TOPIC_NAMES } from '@llt/contracts';
 import { z } from 'zod';
 
-const booleanFromEnv = z
-  .union([z.boolean(), z.string()])
-  .transform((val) => {
-    if (typeof val === 'boolean') return val;
-    const normalized = val.trim().toLowerCase();
-    return normalized === 'true' || normalized === '1' || normalized === 'yes';
-  });
+const booleanFromEnv = z.union([z.boolean(), z.string()]).transform((val) => {
+  if (typeof val === 'boolean') return val;
+  const normalized = val.trim().toLowerCase();
+  return normalized === 'true' || normalized === '1' || normalized === 'yes';
+});
 
-const csvList = z
-  .string()
-  .transform((val) =>
-    val
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean),
-  );
+const csvList = z.string().transform((val) =>
+  val
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean),
+);
 
 export const BaseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -120,7 +116,8 @@ function guardDatabaseInProduction(
     ctx.addIssue({
       code: 'custom',
       path: ['DATABASE_URL'],
-      message: 'DATABASE_URL is still the development default; set a real database URL in production',
+      message:
+        'DATABASE_URL is still the development default; set a real database URL in production',
     });
     return;
   }
@@ -155,21 +152,24 @@ function guardRedisInProduction(
   }
 }
 
-const trustProxyFromEnv = z.preprocess((v): boolean | number | string[] => {
-  if (typeof v === 'boolean' || typeof v === 'number') return v;
-  if (Array.isArray(v)) return v.map((s) => String(s).trim()).filter(Boolean);
-  if (typeof v === 'string') {
-    const trimmed = v.trim();
-    if (!trimmed || trimmed.toLowerCase() === 'false') return false;
-    if (trimmed.toLowerCase() === 'true') return true;
-    if (/^\d+$/.test(trimmed)) return Number(trimmed);
-    return trimmed
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-  return false;
-}, z.union([z.boolean(), z.number().int().nonnegative(), z.array(z.string().min(1)).min(1)]));
+const trustProxyFromEnv = z.preprocess(
+  (v): boolean | number | string[] => {
+    if (typeof v === 'boolean' || typeof v === 'number') return v;
+    if (Array.isArray(v)) return v.map((s) => String(s).trim()).filter(Boolean);
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      if (!trimmed || trimmed.toLowerCase() === 'false') return false;
+      if (trimmed.toLowerCase() === 'true') return true;
+      if (/^\d+$/.test(trimmed)) return Number(trimmed);
+      return trimmed
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    return false;
+  },
+  z.union([z.boolean(), z.number().int().nonnegative(), z.array(z.string().min(1)).min(1)]),
+);
 
 const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
@@ -203,10 +203,18 @@ const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend
     .int()
     .positive()
     .default(DEFAULT_TIMINGS.sendIntervalMs),
-  LOCATION_MIN_INTERVAL_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.minIntervalMs),
+  LOCATION_MIN_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULT_TIMINGS.minIntervalMs),
   LOCATION_HEARTBEAT_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.heartbeatMs),
   LOCATION_STALE_FADE_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.staleFadeMs),
-  LOCATION_STALE_AFTER_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.serverStaleMs),
+  LOCATION_STALE_AFTER_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULT_TIMINGS.serverStaleMs),
   LOCATION_CLIENT_REMOVE_MS: z.coerce
     .number()
     .int()
@@ -325,7 +333,11 @@ export const HistoryWriterEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
 export const PresenceProjectorEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
   .extend({
     REDIS_URL: z.string().min(1).default(DEV_DEFAULTS.REDIS_URL),
-    LOCATION_STALE_AFTER_MS: z.coerce.number().int().positive().default(DEFAULT_TIMINGS.serverStaleMs),
+    LOCATION_STALE_AFTER_MS: z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(DEFAULT_TIMINGS.serverStaleMs),
     LOCATION_STALE_SWEEP_MS: z.coerce.number().int().positive().default(5_000),
     // TTL in seconds for `presence:user:<sub>` hash in Redis (plan 07: 35 s).
     PRESENCE_USER_TTL_SEC: z.coerce.number().int().positive().default(35),

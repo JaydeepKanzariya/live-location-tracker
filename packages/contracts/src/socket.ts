@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import {
-  LocationSourceSchema,
-  PresenceOfflineReasonSchema,
-} from './events.js';
+import { LocationSourceSchema, PresenceOfflineReasonSchema } from './events.js';
 
 export const SocketErrorCodeSchema = z.enum([
   'INVALID_PAYLOAD',

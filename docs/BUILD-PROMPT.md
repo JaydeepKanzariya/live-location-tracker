@@ -38,7 +38,7 @@ TypeScript (strict) on Node 22 · npm workspaces + Turborepo (changed from pnpm;
 5. **Bad data never crashes a consumer.** Validate on every consumer; poison messages go to the DLQ topic.
 6. **No secrets in git.** `.env` is ignored; keep `.env.example` complete and accurate. Never log raw coordinates at INFO.
 7. **Tokens never reach browser JavaScript.** Session cookie only: `HttpOnly`, `Secure` in production, `SameSite=Lax`.
-8. **Follow `DESIGN.md`.** One accent colour (orange for "you"), glass only on the three small floating pieces, CARTO tiles (not default OSM), markers moved with `requestAnimationFrame` (not a CSS transition), follow-me camera that never fights a manual pan or zoom.
+8. **Follow `DESIGN.md`.** One accent colour (orange for "you"), glass only on the three small floating pieces, a muted non-OSM basemap (Esri Gray Canvas; CARTO's anonymous tiles became watermarked), markers moved with `requestAnimationFrame` (not a CSS transition), follow-me camera that never fights a manual pan or zoom.
 9. **Keep numbers consistent with the plan** (heartbeat 15 s, stale fade 25 s, client removal 35 s, server stale 30 s). If the plan contradicts itself, use the reconciliation tables; if still unclear, ask.
 
 ## 5. Environment notes
