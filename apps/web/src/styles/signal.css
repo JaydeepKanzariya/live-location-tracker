@@ -477,6 +477,11 @@ body,
   transition: opacity var(--dur-base) var(--ease-move);
 }
 
+/* Opt-in smooth tile fade-in scoped to PreviewMap only (LiveMap untouched) */
+.signal-preview-fade .leaflet-tile {
+  transition: opacity var(--dur-slow) var(--ease-out);
+}
+
 /* Keep attribution subtle and high-contrast at bottom-left */
 .leaflet-control-attribution {
   background: color-mix(in srgb, var(--surface) 88%, transparent) !important;
