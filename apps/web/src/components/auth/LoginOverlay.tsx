@@ -35,7 +35,7 @@ export function LoginOverlay() {
 
   return (
     <main
-      className="signal-login-dark pointer-events-none fixed inset-0 z-[500] flex items-center justify-start p-4 sm:p-10 md:p-16"
+      className="signal-login-dark pointer-events-none fixed inset-0 z-[500] flex items-end justify-start overflow-y-auto p-3 sm:items-center sm:p-10 md:p-16"
       aria-label="Sign in"
       data-tab-hidden={tabHidden ? 'true' : undefined}
     >
@@ -52,7 +52,7 @@ export function LoginOverlay() {
       <div className="relative w-full max-w-[440px]">
         <div className="signal-login-aura" aria-hidden="true" />
         <section
-          className="signal-solid signal-noise signal-login-card signal-login-card-enter pointer-events-auto relative w-full rounded-2xl p-7 sm:p-9"
+          className="signal-solid signal-noise signal-login-card signal-login-card-enter pointer-events-auto relative w-full rounded-2xl p-6 sm:p-9"
           data-testid="login-card"
         >
           <div
@@ -91,8 +91,8 @@ export function LoginOverlay() {
             className="signal-login-stage mt-4 text-[14px] leading-relaxed"
             style={{ '--stage': 3, color: 'var(--text-muted)' } as CSSProperties}
           >
-            Authenticated real-time location telemetry streamed end to end over Socket.IO and Apache
-            Kafka, rendered live on a shared map.
+            Sign in to share your live position and watch other signed-in users move across the map
+            in real time, streamed end to end over Socket.IO and Apache Kafka.
           </p>
 
           {loginError && (
@@ -123,10 +123,12 @@ export function LoginOverlay() {
                 type="button"
                 onClick={dismissError}
                 aria-label="Dismiss sign-in error"
-                className="signal-pressable flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px]"
+                className="signal-pressable -m-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px]"
                 style={{ color: 'var(--text-muted)' }}
               >
-                <X size={15} strokeWidth={1.5} />
+                <span className="flex h-7 w-7 items-center justify-center rounded-[8px]">
+                  <X size={15} strokeWidth={1.5} aria-hidden="true" />
+                </span>
               </button>
             </div>
           )}
@@ -149,6 +151,15 @@ export function LoginOverlay() {
                 aria-hidden="true"
               />
             </a>
+            {import.meta.env.DEV && (
+              <p
+                className="font-mono-tabular mt-3 mb-0 text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+                data-testid="dev-demo-accounts-hint"
+              >
+                Dev demo accounts: alice / alice · bob / bob
+              </p>
+            )}
           </div>
 
           <div
