@@ -6,6 +6,7 @@
 - **Phase 2 (Pipelines: history-writer, presence-projector, history API): DONE 2026-12-02.** Merged to `main` via PR #2 on 2026-12-02 (merge commit `ab3ce63`), CI green including `test:stack`.
 - **Phase 2.1 (Hardening): DONE 2026-12-02.** Merged to `main` via PR #3 (commit `b7705f0`).
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
+- **Phase 3.1 (Login page polish): DONE on branch `phase-3.1/login-ui` (PR pending merge).** Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
 
 ---
 
@@ -227,7 +228,7 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
   - Production OIDC/Keycloak redirect and post-logout URIs for the real HTTPS origin; `NODE_ENV=production` guards (`__Host-` cookies, `SESSION_SECRET`, `SESSION_ENCRYPTION_KEY`).
   - Plan scope unchanged: OpenTelemetry traces through Kafka headers, Grafana dashboards, batched `location:batch` emits, Dockerfiles, Caddy + HTTPS VM deploy, Artillery 1k-socket load test.
   - **Test on a real phone** (iOS Safari and Android Chrome) before recording the demo; Phase 3 was verified only in desktop Chromium and a 390 px viewport.
-- **Phase 3.1 (optional, login page UI polish):** scoped brief in [`docs/UI-IMPROVEMENT-BRIEF.md`](UI-IMPROVEMENT-BRIEF.md), meant to be given to a separate builder (Gemini / Antigravity). Branch `phase-3.1/login-ui` from `main`. Owner decisions already made: login stays always dark, card stays solid (specular rim and shadow layers only, no glass), themed Keycloak page is out of scope. Time-box about half a day to one day; Phase 4 takes priority for grading.
+- **Phase 3.1 (login page UI polish): done, see Current Phase.** Original scoped brief in [`docs/UI-IMPROVEMENT-BRIEF.md`](UI-IMPROVEMENT-BRIEF.md), meant to be given to a separate builder (Gemini / Antigravity). Branch `phase-3.1/login-ui` from `main`. Owner decisions already made: login stays always dark, card stays solid (specular rim and shadow layers only, no glass), themed Keycloak page is out of scope. Time-box about half a day to one day; Phase 4 takes priority for grading.
 - **Phase 5 (Ship):** final README (architecture diagram, socket and Kafka event flow, trade-offs, load numbers, demo link, assumptions and limitations); accurate `.env.example`; fresh-clone test.
   - **Prototype to `legacy/`:** only after the fresh-clone test and the recorded demo, and only with the owner's approval. Tag first (`git tag prototype-final`), do it in one separate commit, and update root `package.json` scripts, the `test/` and `scripts/` imports, the CI `npm test` step, `.prettierignore` and `eslint.config.mjs`, the root `docker-compose.yml` docs, and the README Setup section.
 
