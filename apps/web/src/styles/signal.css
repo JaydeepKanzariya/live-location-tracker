@@ -278,6 +278,90 @@ body,
       ),
       radial-gradient(52% 48% at 72% 76%, rgb(var(--accent-rgb) / 0.07) 0%, transparent 70%);
   }
+
+  /* Staged login card entrance (<= 600 ms total; opacity-only on card & CTA wrapper
+   * so the Sign-in <a> bounding box never shifts). */
+  .signal-login-card-enter {
+    animation: signal-login-fade var(--dur-base) var(--ease-out) both;
+  }
+
+  .signal-login-stage {
+    animation: signal-login-rise 300ms var(--ease-out) both;
+    animation-delay: calc(var(--stage, 0) * var(--stagger));
+  }
+
+  .signal-login-stage-fade {
+    animation: signal-login-fade 300ms var(--ease-out) both;
+    animation-delay: calc(var(--stage, 0) * var(--stagger));
+  }
+
+  .signal-login-headline-em {
+    display: inline-block;
+    animation: signal-login-rise 320ms var(--ease-out) 160ms both;
+  }
+
+  /* Sign-in CTA: breathing box-shadow glow, hover light sweep, inner arrow slide.
+   * Zero transform animation on the <a> itself for Playwright stability. */
+  .signal-login-cta {
+    position: relative;
+    overflow: hidden;
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 1px 2px var(--rim-shade),
+      0 0 22px -4px rgb(var(--accent-rgb) / 0.28);
+    animation: signal-login-cta-glow 3.4s ease-in-out infinite;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      filter var(--dur-fast) var(--ease-out);
+  }
+
+  .signal-login-cta::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      transparent 20%,
+      color-mix(in srgb, var(--text) 28%, transparent) 48%,
+      transparent 76%
+    );
+    transform: translateX(-140%);
+    opacity: 0;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .signal-login-cta:hover {
+      filter: brightness(1.06);
+      box-shadow:
+        inset 0 1px 0 var(--specular),
+        0 2px 6px var(--rim-shade),
+        0 0 28px -2px rgb(var(--accent-rgb) / 0.44);
+    }
+
+    .signal-login-cta:hover::after {
+      opacity: 1;
+      animation: signal-login-cta-sweep 650ms var(--ease-out) forwards;
+    }
+  }
+
+  .signal-login-cta-arrow {
+    transition: transform var(--dur-fast) var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .signal-login-cta:hover .signal-login-cta-arrow,
+    .signal-login-cta:focus-visible .signal-login-cta-arrow {
+      transform: translateX(3px);
+    }
+  }
+
+  /* Pause continuous login animations while the browser tab is hidden */
+  [data-tab-hidden='true'] .signal-login-cta,
+  [data-tab-hidden='true'] .signal-login-cta::after {
+    animation-play-state: paused !important;
+  }
 }
 
 /* ============================================================================
@@ -541,6 +625,51 @@ body,
   animation: signal-enter-up var(--dur-slow) var(--ease-out) both;
 }
 
+@keyframes signal-login-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes signal-login-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes signal-login-cta-glow {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 1px 2px var(--rim-shade),
+      0 0 20px -4px rgb(var(--accent-rgb) / 0.24);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 1px 2px var(--rim-shade),
+      0 0 28px -2px rgb(var(--accent-rgb) / 0.38);
+  }
+}
+
+@keyframes signal-login-cta-sweep {
+  from {
+    transform: translateX(-140%);
+  }
+  to {
+    transform: translateX(140%);
+  }
+}
+
 /* Shimmer loading skeleton (1.4 s) */
 @keyframes signal-shimmer {
   0% {
@@ -586,5 +715,24 @@ body,
 
   .signal-spotlight::after {
     display: none !important;
+  }
+
+  .signal-login-card-enter,
+  .signal-login-stage,
+  .signal-login-stage-fade,
+  .signal-login-headline-em,
+  .signal-login-cta {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .signal-login-cta::after {
+    display: none !important;
+  }
+
+  .signal-login-cta-arrow {
+    transition: none !important;
+    transform: none !important;
   }
 }

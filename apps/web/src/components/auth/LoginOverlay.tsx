@@ -1,11 +1,21 @@
 import { AlertCircle, ArrowRight, X } from 'lucide-react';
-import { useState } from 'react';
+import { type CSSProperties, useEffect, useState } from 'react';
 import { buildLoginUrl, parseLoginErrorFromSearch } from '../../api/auth.js';
 
 export function LoginOverlay() {
   const [loginError, setLoginError] = useState(() =>
     typeof window !== 'undefined' ? parseLoginErrorFromSearch(window.location.search) : null,
   );
+  const [tabHidden, setTabHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisibilityChange = () => setTabHidden(document.hidden);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
 
   const dismissError = () => {
     setLoginError(null);
@@ -27,6 +37,7 @@ export function LoginOverlay() {
     <main
       className="signal-login-dark pointer-events-none fixed inset-0 z-[500] flex items-center justify-start p-4 sm:p-10 md:p-16"
       aria-label="Sign in"
+      data-tab-hidden={tabHidden ? 'true' : undefined}
     >
       {/* Subtle directional vignette on the left so the drifting map remains visible on the right */}
       <div
@@ -41,10 +52,13 @@ export function LoginOverlay() {
       <div className="relative w-full max-w-[440px]">
         <div className="signal-login-aura" aria-hidden="true" />
         <section
-          className="signal-solid signal-noise signal-login-card signal-enter-up pointer-events-auto relative w-full rounded-2xl p-7 sm:p-9"
+          className="signal-solid signal-noise signal-login-card signal-login-card-enter pointer-events-auto relative w-full rounded-2xl p-7 sm:p-9"
           data-testid="login-card"
         >
-          <div className="mb-5 flex items-center gap-2">
+          <div
+            className="signal-login-stage mb-5 flex items-center gap-2"
+            style={{ '--stage': 0 } as CSSProperties}
+          >
             <span
               className="inline-block h-2 w-2 rounded-full"
               style={{ backgroundColor: 'var(--accent)' }}
@@ -59,18 +73,24 @@ export function LoginOverlay() {
           </div>
 
           <h1
-            className="font-display-serif m-0 font-normal leading-[1.02]"
-            style={{
-              fontSize: 'clamp(2.5rem, 1.5rem + 4.5vw, 4.5rem)',
-              letterSpacing: '-0.03em',
-              textWrap: 'balance',
-              color: 'var(--text)',
-            }}
+            className="signal-login-stage font-display-serif m-0 font-normal leading-[1.02]"
+            style={
+              {
+                '--stage': 1,
+                fontSize: 'clamp(2.5rem, 1.5rem + 4.5vw, 4.5rem)',
+                letterSpacing: '-0.03em',
+                textWrap: 'balance',
+                color: 'var(--text)',
+              } as CSSProperties
+            }
           >
-            Watch it <em>move.</em>
+            Watch it <em className="signal-login-headline-em">move.</em>
           </h1>
 
-          <p className="mt-4 text-[14px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+          <p
+            className="signal-login-stage mt-4 text-[14px] leading-relaxed"
+            style={{ '--stage': 3, color: 'var(--text-muted)' } as CSSProperties}
+          >
             Authenticated real-time location telemetry streamed end to end over Socket.IO and Apache
             Kafka, rendered live on a shared map.
           </p>
@@ -111,24 +131,35 @@ export function LoginOverlay() {
             </div>
           )}
 
-          <div className="mt-7">
+          <div className="signal-login-stage-fade mt-7" style={{ '--stage': 4 } as CSSProperties}>
             <a
               href={loginHref}
               data-testid="sign-in-button"
-              className="signal-pressable inline-flex h-11 items-center gap-2 rounded-[10px] px-5 text-[14px] font-semibold no-underline"
+              className="signal-login-cta signal-pressable inline-flex h-11 items-center gap-2 rounded-[10px] px-5 text-[14px] font-semibold no-underline"
               style={{
                 backgroundColor: 'var(--accent)',
                 color: 'var(--accent-ink)',
               }}
             >
               <span>Sign in</span>
-              <ArrowRight size={16} strokeWidth={1.5} aria-hidden="true" />
+              <ArrowRight
+                size={16}
+                strokeWidth={1.5}
+                className="signal-login-cta-arrow"
+                aria-hidden="true"
+              />
             </a>
           </div>
 
           <div
-            className="mt-7 flex flex-wrap items-center gap-2 border-t pt-5 text-[12px]"
-            style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+            className="signal-login-stage mt-7 flex flex-wrap items-center gap-2 border-t pt-5 text-[12px]"
+            style={
+              {
+                '--stage': 5,
+                borderColor: 'var(--border)',
+                color: 'var(--text-muted)',
+              } as CSSProperties
+            }
           >
             <span>How it works:</span>
             <span
