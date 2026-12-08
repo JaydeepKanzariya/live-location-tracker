@@ -1,6 +1,6 @@
 # Phase 4 builder prompt: Production-grade
 
-> Give everything below the line to the builder agent, with the repository open on branch `phase-4/production` (cut from `main` at `4365eae`; PRs #1 to #6 merged, main CI green). Written 2026-12-08, revised the same day after a repo check. Project deadline 2026-12-31; the plan submits on 2026-12-30.
+> Give everything below the line to the builder agent, with the repository open on branch `phase-4/production` (cut from `main` **after Phase 3.2 is merged**; do not start before that, see section 5.13). Written 2026-12-08, revised the same day after a repo check and again when the owner chose one phase at a time. Project deadline 2026-12-31; the plan submits on 2026-12-30.
 
 ---
 
@@ -15,7 +15,7 @@ You are building **Phase 4 (Production-grade)** of Live Location Tracker v1. Pha
 
 ## 2. Deadline and pacing
 
-Today is 2026-12-08. The plan gave Phase 4 until Dec 24 and Phase 5 needs Dec 25 to 30. **Target handoff: 2026-12-22.** The owner has decided: **build all of Phase 4 properly. Every item in section 5 is required; nothing is optional and nothing gets cut for time.** Work in the order of section 5 because later items build on earlier ones, not because later items are expendable. Do each item to production standard rather than rushing to the next. If the full scope genuinely cannot fit by 2026-12-22, tell the owner early with a revised date. Do not silently drop or thin out an item.
+Today is 2026-12-08. The plan gave Phase 4 until Dec 24 and Phase 5 needs Dec 25 to 30. **Target handoff: 2026-12-24** (Phase 4 starts after Phase 3.2 merges, target 2026-12-15). The owner has decided: **build all of Phase 4 properly. Every item in section 5 is required; nothing is optional and nothing gets cut for time.** Work in the order of section 5 because later items build on earlier ones, not because later items are expendable. Do each item to production standard rather than rushing to the next. If the full scope genuinely cannot fit by 2026-12-24, tell the owner early with a revised date. Do not silently drop or thin out an item.
 
 ## 3. Ground truth: what already exists (checked 2026-12-08, do not rebuild)
 
@@ -85,7 +85,7 @@ Add a job to `.github/workflows/ci.yml`: Node 22, `npm ci`, cache Playwright bro
 ### 5.5 MUST: production auth (Keycloak and the gateway)
 - Keycloak in **production mode**: `start --optimized` (or `start`) with `KC_DB=postgres`, `KC_HOSTNAME=https://auth.<domain>`, `KC_PROXY_HEADERS=xforwarded`, `KC_HTTP_ENABLED=true` (TLS ends at Caddy), the health endpoint enabled, and a bootstrap admin from secrets (not `admin/admin`; delete or disable the bootstrap admin after creating a permanent one).
 - **A production realm import** separate from the dev one, with redirect URIs, post-logout URIs and web origins for `https://app.<domain>` **only** (no localhost, no wildcards beyond the needed path), supplied by env placeholders or generated at deploy time, not hand-edited in the admin UI. Rotate the client secret. `registrationAllowed: false`, **brute-force detection on**, a password policy, sensible SSO idle/max session lengths, PKCE `S256` required on the client.
-- **Login theme:** Phase 3.2 (a parallel builder, `docs/PHASE-3.2-UI-BRIEF.md`) adds a `signal` Keycloak theme under `infra/keycloak/themes/signal`. The production realm must set `loginTheme: signal`, and the production Keycloak image must include the theme **before** `kc.sh build` (with `--optimized`). Theme caching stays on in production.
+- **Login theme:** Phase 3.2 (`docs/PHASE-3.2-UI-BRIEF.md`, merged before you start) adds a `signal` Keycloak theme under `infra/keycloak/themes/signal`. The production realm must set `loginTheme: signal`, and the production Keycloak image must include the theme **before** `kc.sh build` (with `--optimized`). Theme caching stays on in production.
 - Demo users (alice, bob) exist with **strong non-default passwords that are never committed**. Give the owner the passwords out of band.
 - Gateway: `NODE_ENV=production`, `APP_BASE_URL=https://app.<domain>`, `OIDC_ALLOW_INSECURE=false`, real `OIDC_ISSUER_URL`. Confirm in a browser: the session cookie is `__Host-` prefixed, `HttpOnly`, `Secure`, `SameSite=Lax`, and no token is visible to JS (Rule 7).
 - *Done when:* a real login and logout on the live URL work end to end, and logout lands back on the app.
@@ -152,8 +152,11 @@ Running two gateways and two projectors (D7) turns several Known Limits from the
 ### Out of scope for Phase 4 (do not build without a separate owner decision)
 These are COULD-tier or other-phase items. "Build it all" means all of Phase 4, not these: Kubernetes and Strimzi, multi-broker Kafka, H3 fan-out, Protobuf + Schema Registry, history scrubber, themed Keycloak page, live-map HUD polish, command-palette extras, the Web Worker heartbeat (#20), anything under "Later" in STATUS. Note new ideas under "Later"; do not implement them.
 
-### 5.13 Working alongside Phase 3.2
-A second builder is doing Phase 3.2 (`docs/PHASE-3.2-UI-BRIEF.md`) at the same time: whole-app UI polish, a heartbeat Web Worker, the Keycloak theme and history playback. **`apps/web/**` and `infra/keycloak/themes/**` belong to Phase 3.2.** Do not edit them beyond build configuration. Phase 3.2 does not touch CI, Caddy, Dockerfiles, `packages/*`, the gateway or the workers. Both branches edit the dev `infra/compose/docker-compose.yml` (3.2 only adds a theme volume); keep your diff there minimal. **Phase 3.2 merges first (target 2026-12-20).** Rebase onto it before the final production deploy, so the live URL and the load test run the polished build.
+### 5.13 Phase 3.2 comes first
+The owner runs one phase at a time. **Phase 3.2** (`docs/PHASE-3.2-UI-BRIEF.md`: whole-app UI polish, a heartbeat Web Worker, the Keycloak `signal` theme, history playback) **is merged to `main` before you start.** Check that first: if `docs/STATUS.md` does not show Phase 3.2 as merged, stop and tell the owner. Then build on top of it, so the live URL, the load test and the demo all run the polished build.
+- Read STATUS's "Phase 3.2" section and the Keycloak hand-off note (section 5.5 here).
+- Phase 3.2 added a heartbeat Web Worker, so the CSP needs `worker-src 'self'`; confirm in the browser console that nothing it loads is blocked.
+- Do not rework `apps/web/**` or the theme beyond what production needs (build config, env, CSP fixes). If you find a Phase 3.2 bug, report it to the owner instead of fixing it silently.
 
 ## 6. Rules that bite in this phase
 

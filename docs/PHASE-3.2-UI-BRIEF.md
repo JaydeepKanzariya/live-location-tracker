@@ -2,7 +2,7 @@
 
 > Hand this file to the AI coding agent doing Phase 3.2. Read all of it before changing anything.
 > Repo: `d:\Jaydeep\live-location-tracker` · Written 2026-12-08 · Branch `phase-3.2/ui-polish` from the latest `main` (`4365eae` or later).
-> **Runs in parallel with Phase 4** (`phase-4/production`, a different builder; see `docs/PHASE-4-BUILD-PROMPT.md`). Section 8 explains how not to collide with it.
+> **Runs BEFORE Phase 4** (decided 2026-12-08: one phase at a time). Phase 4 (`docs/PHASE-4-BUILD-PROMPT.md`) starts only after this phase is merged to `main`. Section 8 lists what you must leave ready for it.
 
 ---
 
@@ -17,7 +17,7 @@ Phases 0 to 3.1 are merged and the app works end to end. Phase 3.1 polished the 
 | **C** | History playback scrubber | Feature, MUST | 6 |
 | **D** | Whole-app HUD and live-map polish | Polish, MUST | 7 |
 
-The owner has decided to **build all four, properly**. Do them in this order: A is a real bug, B is the second screen every grader sees, and C and D are visual. **Target: merged by 2026-12-20**, so the demo can be recorded on the polished build. Phase 5 starts 2026-12-25; the deadline is 2026-12-31. If a part will not fit, tell the owner early. Do not quietly cut it.
+The owner has decided to **build all four, properly**. Do them in this order: A is a real bug, B is the second screen every grader sees, and C and D are visual. **Target: merged by 2026-12-15.** Phase 4 starts right after the merge and needs about nine days; Phase 5 starts 2026-12-25; the deadline is 2026-12-31. The owner has said time is not tight, so build it properly, but a slip here moves everything after it. If a part will not fit, tell the owner early. Do not quietly cut it.
 
 **Not a rewrite.** Keep the architecture, the stores, the contracts and the test hooks. Do not change the backend except where section 5 (Keycloak theme files and realm setting) explicitly allows it.
 
@@ -120,18 +120,19 @@ Today the history toggle draws the whole trail at once. Part C lets the user **r
 
 ---
 
-## 8. Working alongside Phase 4 (another builder, same weeks)
+## 8. What you must leave ready for Phase 4 (it starts after you merge)
 
-| Shared area | Who owns it | Rule |
-|---|---|---|
-| `apps/web/**` | **Phase 3.2** | Phase 4 should not touch it apart from build config. If you must touch `vite.config.ts`, keep the change small and mention it. |
-| `infra/keycloak/themes/**`, dev `tracker-realm.json` `loginTheme` | **Phase 3.2** | Phase 4's production realm and image must pick the theme up (section 5 hand-off). |
-| `infra/compose/docker-compose.yml` (dev) | Shared | Only the Keycloak theme volume and theme-cache flags from 3.2. Expect a merge; keep the diff minimal. |
-| `.github/workflows/ci.yml`, `infra/caddy`, Dockerfiles, `packages/*`, `apps/gateway`, workers | **Phase 4** | Do not touch. |
-| CSP (Phase 4 Caddy) | Phase 4 | Your web additions must work under `default-src 'self'`, `worker-src 'self'`, Esri tiles, no inline scripts. **No new third-party origins.** Note anything you load. |
-| `docs/STATUS.md` | Both | Add a separate "Phase 3.2" section; do not rewrite Phase 4's text. |
+Phase 4 (production images, Caddy, tracing, deploy, load test) is built on top of your merged work, one phase at a time. So the live URL, the load test and the demo all run the polished build. Stay inside your lane and leave these things ready:
 
-**Merge order: 3.2 merges first** (target 2026-12-20), then Phase 4 rebases onto it, so the live URL and the demo show the polished build. Rebase on `main` before opening the PR.
+| Area | Rule |
+|---|---|
+| Scope | Stay in `apps/web/**`, `infra/keycloak/themes/**`, the dev `tracker-realm.json` `loginTheme` and the dev Compose theme volume. **Do not touch** `.github/workflows/ci.yml`, `infra/caddy`, Dockerfiles, `packages/*`, `apps/gateway` or the workers; Phase 4 owns them. |
+| Production hand-off | Phase 4 will build a production realm and a production Keycloak. Leave the hand-off note from section 5 in STATUS, so Phase 4 knows to set `loginTheme: signal` and bake the theme in. |
+| CSP | Phase 4's Caddy will enforce `default-src 'self'`, `worker-src 'self'`, Esri tiles, no inline scripts. Your web additions must already work under that. **No new third-party origins.** List anything you load in STATUS. |
+| Local stack | You own the local Docker stack while you work. Leave it stopped (`npm run v1:infra:down`) when you finish. |
+| `docs/STATUS.md` | Add a "Phase 3.2" section (what was built, how it was verified, the files that matter, known limits, deviations). Phase 4 adds its own section later. |
+
+Rebase on `main` before opening the PR. When the PR is merged, the owner starts Phase 4 from the new `main`.
 
 ---
 
