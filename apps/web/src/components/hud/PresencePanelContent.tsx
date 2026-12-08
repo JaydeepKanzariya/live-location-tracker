@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  Info,
   MapPin,
   Navigation,
   Route,
@@ -130,6 +131,17 @@ export function PresencePanelContent({
               <p className="mt-1 mb-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 Your browser will ask to share GPS coordinates. Coordinates stream only while the
                 toggle is on and stop immediately when you switch it off or sign out.
+              </p>
+              <p
+                className="mt-1.5 mb-0 flex items-start gap-1.5 text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+                data-testid="mobile-background-notice"
+              >
+                <Info size={13} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <span>
+                  On phones, sharing only runs while this app stays open on screen — mobile browsers
+                  pause background tabs.
+                </span>
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
@@ -361,6 +373,17 @@ export function PresencePanelContent({
                 <span>Copy</span>
               </button>
             </div>
+          )}
+
+          {isSharing && (
+            <p
+              className="mt-2 mb-0 flex items-start gap-1.5 text-[11px] md:hidden"
+              style={{ color: 'var(--text-muted)' }}
+              data-testid="mobile-sharing-screen-note"
+            >
+              <Info size={13} strokeWidth={1.5} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>Sharing only runs while the app is open on screen.</span>
+            </p>
           )}
         </div>
       </div>
