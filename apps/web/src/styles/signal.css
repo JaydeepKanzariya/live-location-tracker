@@ -263,20 +263,20 @@ body,
     );
   }
 
-  /* Restrained warm radial aura behind the solid login card */
+  /* Restrained warm radial aura behind the solid login card (fades to 0% well inside bounds) */
   .signal-login-aura {
     position: absolute;
-    inset: -72px -56px -64px -64px;
+    inset: -160px -140px -140px -140px;
     pointer-events: none;
     z-index: 0;
     background:
       radial-gradient(
-        68% 60% at 24% 32%,
-        rgb(var(--accent-rgb) / 0.15) 0%,
-        rgb(var(--accent-rgb) / 0.05) 42%,
-        transparent 72%
+        46% 42% at 38% 42%,
+        rgb(var(--accent-rgb) / 0.14) 0%,
+        rgb(var(--accent-rgb) / 0.045) 36%,
+        transparent 62%
       ),
-      radial-gradient(52% 48% at 72% 76%, rgb(var(--accent-rgb) / 0.07) 0%, transparent 70%);
+      radial-gradient(38% 36% at 62% 62%, rgb(var(--accent-rgb) / 0.06) 0%, transparent 58%);
   }
 
   /* Staged login card entrance (<= 600 ms total; opacity-only on card & CTA wrapper

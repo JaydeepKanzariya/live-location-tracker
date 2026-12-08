@@ -35,7 +35,7 @@ export function LoginOverlay() {
 
   return (
     <main
-      className="signal-login-dark pointer-events-none fixed inset-0 z-[500] flex items-end justify-start overflow-y-auto p-3 sm:items-center sm:p-10 md:p-16"
+      className="signal-login-dark pointer-events-none fixed inset-0 z-[500] flex items-end justify-start overflow-y-auto p-3 pb-8 sm:items-center sm:p-10 md:p-16"
       aria-label="Sign in"
       data-tab-hidden={tabHidden ? 'true' : undefined}
     >
@@ -123,7 +123,7 @@ export function LoginOverlay() {
                 type="button"
                 onClick={dismissError}
                 aria-label="Dismiss sign-in error"
-                className="signal-pressable -m-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px]"
+                className="signal-pressable -m-[8px] flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[10px]"
                 style={{ color: 'var(--text-muted)' }}
               >
                 <span className="flex h-7 w-7 items-center justify-center rounded-[8px]">
@@ -137,7 +137,7 @@ export function LoginOverlay() {
             <a
               href={loginHref}
               data-testid="sign-in-button"
-              className="signal-login-cta signal-pressable inline-flex h-11 items-center gap-2 rounded-[10px] px-5 text-[14px] font-semibold no-underline"
+              className="signal-login-cta signal-pressable inline-flex h-[44px] items-center gap-2 rounded-[10px] px-5 text-[14px] font-semibold no-underline"
               style={{
                 backgroundColor: 'var(--accent)',
                 color: 'var(--accent-ink)',

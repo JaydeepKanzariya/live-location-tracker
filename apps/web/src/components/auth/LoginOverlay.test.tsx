@@ -41,8 +41,8 @@ describe('LoginOverlay', () => {
     expect(signIn.getAttribute('href')).toBe('/auth/login?returnTo=%2F');
 
     const dismiss = screen.getByRole('button', { name: 'Dismiss sign-in error' });
-    expect(dismiss.className).toContain('h-11');
-    expect(dismiss.className).toContain('w-11');
+    expect(dismiss.className).toContain('h-[44px]');
+    expect(dismiss.className).toContain('w-[44px]');
     fireEvent.click(dismiss);
 
     expect(screen.queryByTestId('login-error-banner')).toBeNull();
