@@ -25,7 +25,7 @@ Today is 2026-12-08. The plan gave Phase 4 until Dec 24 and Phase 5 needs Dec 25
 - **Production config guards exist** in `packages/config/src/index.ts`: in `NODE_ENV=production`, dev defaults for `SESSION_SECRET`, `SESSION_ENCRYPTION_KEY` and `OIDC_CLIENT_SECRET` are rejected and `SESSION_SECRET` must be at least 32 chars. `INSTANCE_ID` falls back to `hostname()` in production (this is Known limit #13).
 - **Keycloak is dev-only:** `infra/compose/docker-compose.yml` runs `start-dev` (embedded H2, HTTP, `admin/admin`). `infra/keycloak/tracker-realm.json` has **localhost-only** redirect/post-logout URIs and web origins, and plaintext passwords `alice`/`bob`. None of this may reach production as-is.
 - **Kafka** is `apache/kafka:4.1.0`, single-node KRaft, `24 h` retention, topics created by `kafka-init`.
-- **CI** (`.github/workflows/ci.yml`, Node 22): verify, secrets-scan (gitleaks), gateway-integration (incl. `test:stack`), infra-smoke. **No e2e job.**
+- **CI** (`.github/workflows/ci.yml`, Node 22): verify, secrets-scan (gitleaks), gateway-integration (incl. `test:stack`), web-e2e (Playwright against the real stack, added before Phase 3.2), infra-smoke.
 - **Playwright** (`apps/web/playwright.config.ts`): `baseURL http://localhost:5173`, 1 worker, 0 retries; 6 tests, 18/18 at `--repeat-each=3` locally.
 - Logging is pino with coordinate redaction and hashed user ids. Keep it.
 - The Vite dev proxy already models the production shape: one origin, `/auth`, `/api`, `/socket.io` to the gateway. Caddy must reproduce exactly that.
@@ -48,9 +48,8 @@ Provisioning the VM, buying a domain, pointing DNS and creating cloud accounts a
 
 ## 5. Scope, in priority order
 
-### 5.1 MUST: wire `npm run test:e2e` into CI (Known limit #21)
-Add a job to `.github/workflows/ci.yml`: Node 22, `npm ci`, cache Playwright browsers keyed on the Playwright version, `npx playwright install --with-deps chromium`, `v1:infra:up`, wait for Keycloak readiness, `v1:db:migrate`, `npm run test:e2e`. On failure, upload `apps/web/test-results/` and `apps/web/playwright-report/` (traces on) and `docker compose logs`. Always `down -v`. Set `timeout-minutes`. **Keep `retries: 0`.** A CI-only flake is a bug to diagnose, not to hide.
-*Done when:* a PR run shows the e2e job green, and an intentionally broken assertion (local branch, not pushed to the PR) proves the job fails and uploads artifacts.
+### 5.1 DONE BEFORE PHASE 3.2: `npm run test:e2e` in CI (Known limit #21)
+Added on 2026-12-08, ahead of Phase 3.2, as the `web-e2e` job in `.github/workflows/ci.yml`. It builds, starts Compose, migrates and runs `npm run test:e2e`, caches Chromium per Playwright version, uploads traces, screenshots and process logs on failure, and keeps `retries: 0`. **Your only job here:** keep it green while you change CI. When you SHA-pin Actions (5.12), pin this job's actions too. When you add the production Compose and Caddy, keep this job on the dev stack; do not point it at production.
 
 ### 5.2 MUST: container images
 - One multi-stage Dockerfile per service (`gateway`, `history-writer`, `presence-projector`; `simulator` only if the load test needs it). Use **`turbo prune <app> --docker`** so each image contains only that app's workspace graph, `npm ci` from the pruned lockfile, build, then a runtime stage with **production dependencies only**.
@@ -171,7 +170,7 @@ The owner runs one phase at a time. **Phase 3.2** (`docs/PHASE-3.2-UI-BRIEF.md`:
 
 ## 7. Acceptance checklist
 
-- [ ] `test:e2e` runs and passes in CI, with artifacts on failure.
+- [ ] `web-e2e` CI job (added before Phase 3.2) still green after your CI changes.
 - [ ] Images: turbo-pruned, non-root, pinned base, Trivy critical gate passes, SBOM attached, cosign-signed, pushed to GHCR by SHA.
 - [ ] Two gateway replicas live: sticky sessions, Redis adapter for control events only, cross-pod fan-out proven, rolling deploy keeps sockets on the other replica.
 - [ ] Known limits #6, #7, #8, #9, #10, #11, #12, #13 fixed with tagged tests and moved to "Resolved in Phase 4".
