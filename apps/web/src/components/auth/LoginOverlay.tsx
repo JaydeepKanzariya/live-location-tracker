@@ -183,6 +183,7 @@ export function LoginOverlay() {
               </span>
             </div>
             <div
+              role="img"
               className="flex flex-wrap items-center gap-2"
               aria-label="Simulated data pipeline: Socket.IO to Kafka to Map"
             >
