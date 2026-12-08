@@ -35,7 +35,9 @@ export function BasemapLayers({ theme, separateLabelPane = false }: BasemapLayer
     <TileLayer
       key={`${theme}-ref`}
       url={tiles.reference}
-      pane={separateLabelPane ? 'signal-preview-labels' : undefined}
+      // Spread only when set: an explicit `pane: undefined` overrides Leaflet's default
+      // 'tilePane' and makes the layer crash on add (LiveMap uses the default path).
+      {...(separateLabelPane ? { pane: 'signal-preview-labels' } : {})}
       maxNativeZoom={16}
       maxZoom={20}
       opacity={theme === 'dark' ? (separateLabelPane ? 0.88 : 0.78) : 0.85}
