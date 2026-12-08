@@ -6,7 +6,10 @@
 - **Phase 2 (Pipelines: history-writer, presence-projector, history API): DONE 2026-12-02.** Merged to `main` via PR #2 on 2026-12-02 (merge commit `ab3ce63`), CI green including `test:stack`.
 - **Phase 2.1 (Hardening): DONE 2026-12-02.** Merged to `main` via PR #3 (commit `b7705f0`).
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
-- **Phase 3.1 (Login page polish): DONE on branch `phase-3.1/login-ui` (PR pending merge).** Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
+- **Phase 3.1 (Login page polish): DONE 2026-12-08.** Merged to `main` via PR #6 (merge commit `4365eae`); CI green on `main`.
+- **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): NOT STARTED.** Brief: `docs/PHASE-3.2-UI-BRIEF.md`, branch `phase-3.2/ui-polish`, target merge 2026-12-20.
+- **Phase 4 (Production-grade): NOT STARTED.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-22.
+- Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
 
 ---
 
@@ -254,16 +257,24 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 ---
 
 ## Later (Deferred / Out of Scope for Now)
-- Socket.IO Redis adapter for cross-pod immediate logout/expiry fan-out (Phase 4)
-- **Themed Keycloak login page** (CSS/FTL theme in `infra/keycloak`) so the screen after "Sign in" matches the app; outside `apps/web`, needs owner approval.
-- **Live-map HUD UI polish** (separate from the login brief): brighter dark-basemap labels by moving the Esri Reference layer into its own Leaflet pane (the dark tile-pane filter currently darkens the labels too), a specular rim on the three glass pieces using per-theme tokens, 2.5D marker depth, Kafka-echo heartbeat on the latency pill, collapsible permission-denied card, shortcut hints in dock tooltips. Needs its own brief; review notes: keep the orange accent (lime/cyan collide with peer hues), keep light accent `#C2410C`, never reset `transform` on `.leaflet-marker-icon` / `.signal-marker-wrapper`, and use the real class names.
-- **Local-rule "smart" command palette** (natural-language-style commands such as "fly to bob", "show idle", parsed locally; no external AI calls because location data is sensitive).
-- **Lazy-loaded Three.js login hero** (stretch; must stay out of the initial bundle and fall back cleanly).
-- Move the heartbeat tick into a Web Worker or react to `visibilitychange` (known limit #20).
+
+### Moved into a planned phase (2026-12-08, owner decision)
+- **Phase 4** (`docs/PHASE-4-BUILD-PROMPT.md`): Socket.IO Redis adapter (#11) with two gateway replicas, plus fixes for Known limits #6 to #13.
+- **Phase 3.2** (`docs/PHASE-3.2-UI-BRIEF.md`): themed Keycloak login page, live-map HUD polish (label pane, glass rim, marker depth, echo pulse, collapsible permission card, shortcut hints), local-rule command palette, heartbeat Web Worker and `visibilitychange` catch-up (#20), history playback scrubber.
+
+### Future roadmap (buildable; not scheduled)
+Each item is buildable; none is scheduled. They are deferred for cost and risk against the 2026-12-31 deadline, not feasibility. The Phase 5 README should list them under "How it scales next / future work". Estimates are builder-days.
+
+| Item | Tier | Effort | Why deferred | When it becomes worth it |
+|---|---|---|---|---|
+| **H3 viewport-scoped fan-out** | COULD | 3 to 5 days | Changes broadcaster rooms, client viewport subscriptions and the core Kafka-to-socket path graders check; no measurable gain at about 1k users | Tens of thousands of concurrent users, or users spread across many cities |
+| **Protobuf + Schema Registry** | COULD | 2 to 3 days | Extra service, re-encoding in every app, unreadable messages in Kafka UI unless wired to the registry; Zod contracts already give a typed, validated schema | Multiple teams or languages producing to the same topics; strict schema evolution rules |
+| **Kubernetes + Strimzi manifests** | COULD | 3 to 4 days plus a cluster (kind/k3d to test) | No cluster to run them on, so they would be unverified; a second deploy target to maintain | Moving off a single VM to managed or self-hosted Kubernetes |
+| **Multi-broker Kafka (3 brokers, RF=3, `min.insync.replicas=2`)** | Prod target (plan 10) | About 1 day | Three brokers on one VM share one failure point, so the gain is on paper only, and they cost memory | Brokers on separate machines or zones, or Confluent Cloud |
+| **`GET /api/presence/near`** (Redis `GEOSEARCH`) | COULD | About 0.5 day | No screen uses it yet | A "people near me" panel or radius filter in the UI |
+| **TimescaleDB `daily_user_stats` continuous aggregate** | COULD | About 1 day | Only useful with a stats screen to show it | A personal stats panel (distance and active time per day) |
+| **Lazy-loaded Three.js login hero** | Stretch | 1 to 2 days | Decoration only; bundle and performance risk on the first screen | After the demo, if the login needs a bigger first impression |
+| **Grafana alerts to a pager or on-call tool** | Beyond plan | About 0.5 day | Email or webhook is enough for a demo | Real users relying on uptime |
+
+### Housekeeping
 - PR #3's description was never applied (the `gh` work account cannot edit PRs); PR #4's description was pasted manually. Not worth fixing retroactively.
-- `GET /api/presence/near` Redis `GEOSEARCH` endpoint (COULD)
-- TimescaleDB `daily_user_stats` continuous aggregate (COULD)
-- H3 viewport-scoped fan-out (COULD)
-- Protobuf + Schema Registry (COULD)
-- History playback timeline scrubber (COULD)
-- Kubernetes + Strimzi manifests (COULD)

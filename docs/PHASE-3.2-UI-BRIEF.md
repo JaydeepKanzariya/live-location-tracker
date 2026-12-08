@@ -1,0 +1,203 @@
+# Phase 3.2 brief: whole-app UI polish, background-tab heartbeat, themed Keycloak login, history playback
+
+> Hand this file to the AI coding agent doing Phase 3.2. Read all of it before changing anything.
+> Repo: `d:\Jaydeep\live-location-tracker` · Written 2026-12-08 · Branch `phase-3.2/ui-polish` from the latest `main` (`4365eae` or later).
+> **Runs in parallel with Phase 4** (`phase-4/production`, a different builder; see `docs/PHASE-4-BUILD-PROMPT.md`). Section 8 explains how not to collide with it.
+
+---
+
+## 1. Mission
+
+Phases 0 to 3.1 are merged and the app works end to end. Phase 3.1 polished the signed-out login card. Phase 3.2 does the rest of the user-facing work before the demo video is recorded:
+
+| # | Work item | Type | Section |
+|---|---|---|---|
+| **A** | Background-tab heartbeat fix (Known limit #20) | Bug fix, MUST | 4 |
+| **B** | Themed Keycloak login page | Feature, MUST | 5 |
+| **C** | History playback scrubber | Feature, MUST | 6 |
+| **D** | Whole-app HUD and live-map polish | Polish, MUST | 7 |
+
+The owner has decided to **build all four, properly**. Do them in this order: A is a real bug, B is the second screen every grader sees, and C and D are visual. **Target: merged by 2026-12-20**, so the demo can be recorded on the polished build. Phase 5 starts 2026-12-25; the deadline is 2026-12-31. If a part will not fit, tell the owner early. Do not quietly cut it.
+
+**Not a rewrite.** Keep the architecture, the stores, the contracts and the test hooks. Do not change the backend except where section 5 (Keycloak theme files and realm setting) explicitly allows it.
+
+---
+
+## 2. Read first, in this order
+
+1. `DESIGN.md`: the visual rules. Change a rule only deliberately (section 9).
+2. `docs/plan/08-frontend.md` Parts 2 and 3 (Part 3 overrides Part 2), including the §12 "not made by a template" checklist.
+3. `docs/STATUS.md`: "Known Limits" #20 and #22, the "Later" list (the HUD polish notes and review warnings are there), and the "Decisions That Deviate from the Plan" table.
+4. `docs/UI-IMPROVEMENT-BRIEF.md`, **section 6 only**. Its hard constraints and "known pitfalls" apply to this phase too.
+5. Code: `apps/web/src/lib/location-scheduler.ts`, `hooks/useGeolocationStream.ts`, `hooks/useSocketBridge.ts`, `store/usePresenceStore.ts`, `components/map/*`, `components/hud/*`, `api/history.ts`, `styles/signal.css`, `infra/keycloak/tracker-realm.json`, `infra/compose/docker-compose.yml`, `apps/web/e2e/*`.
+6. Screenshots: `docs/screenshots/phase-3/` (the live map today) and `docs/screenshots/login-ui/` (the polished login).
+
+---
+
+## 3. Facts checked on 2026-12-08 (do not rediscover them)
+
+- Stack: React 19, Vite, TypeScript strict, Tailwind v4, Leaflet 1.9 / react-leaflet 5, Zustand, TanStack Query, `motion`, `cmdk`, `vaul`, `sonner`, `lucide-react` (the only icon set), self-hosted Geist, Geist Mono and Instrument Serif.
+- **Initial JS 162.84 KB gzip, budget 200 KB.** The authenticated workspace is a lazy chunk; the login page is in the initial bundle.
+- `LocationSendScheduler` (`apps/web/src/lib/location-scheduler.ts`) runs the stationary heartbeat with `setTimeout` (`heartbeatMs` from `session:ready.settings`, 15 s). **Nothing in `apps/web` listens to `visibilitychange` today.**
+- `GET /api/locations/history` already returns `properties.timestamps` (ISO strings, one per coordinate, ascending) alongside the `LineString`. `?window=30m|2h|7d` or `from`/`to`, `limit` up to 5,000. **Playback needs no backend change.**
+- Keycloak is `quay.io/keycloak/keycloak:26.0.7` started with `start-dev --import-realm`. The realm (`infra/keycloak/tracker-realm.json`) sets **no `loginTheme`**, so users see stock Keycloak.
+- The e2e login helper (`apps/web/e2e/helpers.ts`) fills **`#username`, `#password` and clicks `#kc-login`**. A Keycloak theme must keep those ids.
+- Numbers the plan fixes (BUILD-PROMPT rule 9): heartbeat 15 s, client stale fade 25 s, client removal 35 s, server stale 30 s.
+- e2e: 6 Playwright tests, 18/18 at `--repeat-each=3`, axe 0 serious or critical. Phase 4 is adding them to CI.
+
+---
+
+## 4. Part A: background-tab heartbeat fix (Known limit #20), MUST
+
+**The bug.** Browsers throttle `setTimeout`/`setInterval` in hidden tabs (Chromium after about 5 minutes hidden: once per minute; Safari similar). A stationary user who switches tabs keeps "sharing" but stops heartbeating, so peers see them fade at 25 s and the server drops them at 30 s. On **iOS Safari and most mobile browsers, a backgrounded page is suspended entirely**, so no JavaScript runs at all. No web fix can keep sending from a suspended page, and **the app must say so honestly instead of pretending**.
+
+**Required behaviour:**
+1. **Worker-driven tick.** Move the heartbeat (and trailing-send) timing into a small dedicated Web Worker that posts "tick" messages. Dedicated workers are not subject to the same intensive throttling as page timers on desktop Chromium and Firefox. The worker only keeps time; **sending stays on the main thread over the existing socket** (Rule 1 and the session-bound socket are unchanged). If `Worker` is unavailable or the CSP blocks it, fall back to the current timers. Use Vite's `new Worker(new URL('./heartbeat.worker.ts', import.meta.url), { type: 'module' })` so it stays **same-origin** (Phase 4's CSP is `worker-src 'self'`; tell the Phase 4 builder if you need anything else).
+2. **Catch up on return.** On `visibilitychange` to `visible` (and on `pageshow` with `persisted`, for the back-forward cache): if a heartbeat is overdue, send one immediately with a **new `eventId` and `occurredAt = now`** (never resend a stale fix as if it were fresh). Request a fresh position (`getCurrentPosition` with a short timeout) and restart `watchPosition` if the browser dropped it. Let the socket reconnect logic run first if the socket dropped.
+3. **Honest UI.** If the page was hidden long enough that peers would have seen you go idle (more than 25 s), show a short, non-blocking notice on return ("Sharing paused while the app was in the background, now live again"), using the existing `sonner` toast. On mobile, the permission/status area explains that sharing **only runs while the app is open on screen**. Do not use colour alone.
+4. **Do not change** server timings, contracts or the plausibility check. A user returning after moving far is accepted because the speed check uses elapsed time. Verify it with a test that jumps 2 km after 10 minutes hidden.
+
+**Tests (MUST):** unit tests for the scheduler with fake timers and a simulated `document.visibilityState` (overdue heartbeat fires once on return, with a new `eventId`; no double-send when not overdue; the worker fallback path), plus an e2e test that hides the page (CDP `Emulation.setFocusEmulationEnabled` or dispatching `visibilitychange` with an overridden `visibilityState`), advances time and asserts the peer does **not** go idle with the worker, and recovers immediately on return. Tag them `[F3][#20]`.
+
+**Document** in STATUS: what is fixed (desktop hidden tabs), what is impossible on the web (suspended mobile pages), and what the UI tells the user. Then move #20 to a "Resolved in Phase 3.2" note with that caveat.
+
+---
+
+## 5. Part B: themed Keycloak login page, MUST
+
+The flow today: the polished dark login card, then a **stock Keycloak form**, then the map. Part B makes the Keycloak screen look like the same product.
+
+**Approach (industry practice for Keycloak 26):**
+- A custom login theme at `infra/keycloak/themes/signal/login/` with `theme.properties` setting **`parent=keycloak.v2`** (the current PatternFly 5 login theme in Keycloak 26; verify against 26.0.7). Change mainly through **CSS and theme properties**. Override `.ftl` templates **only where CSS cannot do it** (for example the page header or wordmark), and keep overrides minimal so Keycloak upgrades do not break them. List every overridden template and why.
+- Visual match with `DESIGN.md` and the Phase 3.1 login: always dark, same tokens (`--bg`, `--surface`, `--border`, `--text`, `--text-muted`, `--accent #FF7A45`), a solid card with the same specular rim, Geist for UI text, Instrument Serif only for a heading if it matches the app's card. **Fonts self-hosted inside the theme** (copy the woff2 files from the installed `@fontsource` packages into `resources/fonts/`); **no Google Fonts, no CDN, no external requests**. No background map (no tile requests from Keycloak); a dark background with the same soft accent aura is enough.
+- **Keep the element ids** `#username`, `#password`, `#kc-login` and the existing error-message markup, or the e2e helper breaks. The e2e suite must stay green unchanged.
+- Cover every login-theme page a user can reach with the current realm settings: login, invalid credentials error, "session expired / try again", the logout confirmation (if shown), and error pages. Registration and password reset are disabled in production (Phase 4); style only what is reachable. Check the realm's settings and list the pages.
+- **Wiring (dev):** mount `infra/keycloak/themes` into `/opt/keycloak/themes` in `infra/compose/docker-compose.yml`, set `"loginTheme": "signal"` in `tracker-realm.json`, and disable theme caching in dev so CSS edits show without a restart (verify the exact Keycloak 26 option names; do not guess). Note in STATUS that this is a small, allowed change outside `apps/web`.
+- **Accessibility:** contrast ≥ 4.5:1, visible focus ring, labels kept, 44 px targets, works at 390 px, error text announced (`aria-live`, as Keycloak's markup provides). Run axe against the Keycloak page too: 0 serious or critical.
+- **Do not** add JavaScript to the theme unless unavoidable, change the authentication flow, client settings, redirect URIs or token settings, or show demo credentials on the Keycloak page.
+
+**Hand-off to Phase 4 (required):** Phase 4 builds a **separate production realm** and a production Keycloak (`start --optimized`). Write a short note in STATUS, and tell the owner, that production must (1) set `loginTheme: signal` in the production realm and (2) include `infra/keycloak/themes/signal` in the production Keycloak image or mount, built **before** `kc.sh build` when `--optimized` is used. Theme caching stays **on** in production.
+
+**Verify:** screenshots (390 px and desktop) of login, invalid password and any error page, in `docs/screenshots/phase-3.2/keycloak/`, plus before/after of the stock page.
+
+---
+
+## 6. Part C: history playback scrubber, MUST
+
+Today the history toggle draws the whole trail at once. Part C lets the user **replay** their trail.
+
+**Behaviour:**
+- When the history layer is on and the trail has ≥ 2 points, show a **playback bar** (a solid surface, not a fourth glass piece; `DESIGN.md` limits glass to the three floating pieces) docked above the Action Dock on desktop and inside the bottom sheet on phones.
+- Controls: play/pause, a **time slider** across the trail's real time range, speed (1×, 4×, 16×, 64×; relative to real time, with idle gaps longer than a threshold such as 2 minutes **compressed** so a lunch break does not mean dead air, and the compression shown honestly on the slider), the current timestamp (local time, Geist Mono tabular), and a close button.
+- A **playhead marker** moves along the trail by **interpolating between recorded points with `requestAnimationFrame`** (Rule 8 style: imperative Leaflet, not React state per frame). The trail already travelled is drawn solid and the rest dimmed. Use the "you" orange accent. The follow-me camera is **suspended** during playback and restored afterwards. Manual pan never fights the playhead.
+- Uses the **existing** `GET /api/locations/history` data (`coordinates` + `properties.timestamps`) through the existing TanStack Query hook. **No backend or contract change.** Respect the existing window selection. Handle 0, 1 and 2 points and the `limit` cap (say in the UI if the trail was truncated).
+- Keyboard: Space to play/pause, Left/Right to step, Home/End, all with visible focus, plus a **command-palette** action ("Play history"). The slider is a real slider (`role="slider"` with `aria-valuetext` set to the readable time).
+- **Reduced motion:** no autoplay; the playhead jumps on scrub instead of gliding; play still works but steps rather than animates.
+- Pause playback when the tab is hidden. Stop and clean up when history is turned off, deleted (the existing DELETE flow) or the user signs out.
+- Live peers keep updating during playback. Playback is your own trail only (owner-only API).
+
+**Bundle:** playback code lives in the lazy workspace chunk (or its own lazy chunk on first open). Initial JS must not grow.
+
+**Tests:** unit tests for the interpolation and gap compression (pure functions), the store or controller state machine (play, pause, seek, end, speed, cleanup); an e2e test that seeds a short trail (sign in, simulate walking, wait for history-writer), opens history, plays, and asserts the playhead time advances and the slider updates. Tag `[F10][C-playback]`.
+
+---
+
+## 7. Part D: whole-app HUD and live-map polish, MUST
+
+**Start with an audit,** as in Phase 3.1: walk every signed-in state (screenshots in `docs/screenshots/phase-3/`), list the weak spots honestly, and propose a ranked list with effort, risk and bundle impact per item. **Wait for the owner's go-ahead on that list before coding Part D.** Parts A to C need no extra approval.
+
+**Already-identified items (include them in the proposal):**
+1. **Legible dark-map labels:** move the Esri Reference label layer into its own Leaflet `Pane` (z-index about 250, `pointer-events: none`) so the dark tile-pane filter no longer darkens place names. The preview map already does this; reuse the pattern.
+2. **Specular rim on the three glass pieces** (Status Island, Avatar Stack pill, Action Dock) using **per-theme tokens** (`--specular`, `--rim-shade`), matching the login card. No hard-coded white or black.
+3. **2.5D marker depth:** a soft ground shadow and a subtle top highlight on markers. **Never put a transform rule on `.leaflet-marker-icon` or `.signal-marker-wrapper`**; style inner elements only.
+4. **Kafka echo heartbeat on the latency pill:** a brief pulse each time your own update comes back out of Kafka (the existing echo confirmation), so the pipeline is visible in the demo. Under reduced motion, a static change only.
+5. **Collapsible permission-denied card** so it does not cover the map permanently.
+6. **Shortcut hints in Action Dock tooltips** (for example `Ctrl/⌘ K`).
+7. **Command palette commands parsed locally** ("fly to bob", "show idle", "follow me", "toggle history", "play history"): plain keyword and fuzzy matching on the client. **No external AI or LLM calls; location data never leaves the app.**
+8. Anything else your audit finds: empty, loading and error states, toast copy, the bottom-sheet snap points, light-theme parity, motion consistency against the motion tokens.
+
+**Out of Part D:** the Three.js login hero (stretch, needs a separate OK), any change to the signed-out login card from Phase 3.1, a 3D or tilted map, a second map engine.
+
+---
+
+## 8. Working alongside Phase 4 (another builder, same weeks)
+
+| Shared area | Who owns it | Rule |
+|---|---|---|
+| `apps/web/**` | **Phase 3.2** | Phase 4 should not touch it apart from build config. If you must touch `vite.config.ts`, keep the change small and mention it. |
+| `infra/keycloak/themes/**`, dev `tracker-realm.json` `loginTheme` | **Phase 3.2** | Phase 4's production realm and image must pick the theme up (section 5 hand-off). |
+| `infra/compose/docker-compose.yml` (dev) | Shared | Only the Keycloak theme volume and theme-cache flags from 3.2. Expect a merge; keep the diff minimal. |
+| `.github/workflows/ci.yml`, `infra/caddy`, Dockerfiles, `packages/*`, `apps/gateway`, workers | **Phase 4** | Do not touch. |
+| CSP (Phase 4 Caddy) | Phase 4 | Your web additions must work under `default-src 'self'`, `worker-src 'self'`, Esri tiles, no inline scripts. **No new third-party origins.** Note anything you load. |
+| `docs/STATUS.md` | Both | Add a separate "Phase 3.2" section; do not rewrite Phase 4's text. |
+
+**Merge order: 3.2 merges first** (target 2026-12-20), then Phase 4 rebases onto it, so the live URL and the demo show the polished build. Rebase on `main` before opening the PR.
+
+---
+
+## 9. Hard constraints
+
+Everything in `docs/UI-IMPROVEMENT-BRIEF.md` **section 6** applies (Leaflet only, Kafka-only path for peers, no new network calls, self-hosted fonts, sign-in as a plain link, test hooks unchanged, budget, axe, reduced motion, 390 px, the known pitfalls). In addition:
+
+- **BUILD-PROMPT non-negotiable rules 1 to 9 still hold.** In particular Rule 1 (peers move only from Kafka-backed events), Rule 2 (`userId` from the session) and Rule 9 (15 / 25 / 35 / 30 s).
+- **No backend change** beyond section 5's theme files, the realm `loginTheme` and the dev Compose volume. If something else seems necessary, stop and ask.
+- **`DESIGN.md` first:** if a polish item changes a rule (for example the glass rule or a new surface type for the playback bar), update `DESIGN.md` in its own commit before the code, and keep the §12 checklist in `docs/plan/08-frontend.md` in sync.
+- **Never log coordinates.** Playback reads history in memory only; do not cache trails in `localStorage`.
+- **No AI attribution** in commits or docs (no `Co-Authored-By`, no "Generated with"). **Do not push or open a PR** until the owner says so.
+- Small conventional commits, one concern each: `fix(web): ...` for Part A, `feat(keycloak): ...` for Part B, `feat(web): ...` for Part C, `style(web): ...` / `feat(web): ...` for Part D, and `docs: ...` for docs.
+
+---
+
+## 10. How to work
+
+1. Branch `phase-3.2/ui-polish` from the latest `main`.
+2. **First reply only with:** (a) your plan for Part A (worker, visibility handling, UI copy, tests), (b) your Keycloak theme plan (parent theme, which templates you will override and why, the dev wiring), (c) the playback design (layout on desktop and phone, controls, gap compression rule), (d) the Part D audit and ranked proposal, (e) the exact files you will create or change. **Then wait for the owner's go-ahead.**
+3. Build in the order A, B, C, D. Run the checks in section 11 after each part, not only at the end.
+
+### Run it locally
+```bash
+npm install
+cp .env.example .env                 # APP_BASE_URL=http://localhost:5173
+npm run v1:infra:up                  # Kafka, Keycloak, Redis, TimescaleDB
+npm run v1:db:migrate
+npm run v1:dev                       # gateway :3000, web :5173, history-writer, presence-projector
+```
+Sign in as `alice` / `alice` and `bob` / `bob` (dev only), in two browser profiles.
+
+---
+
+## 11. Before you say you are done, run and paste the real output of
+
+```bash
+npm run v1:format:check
+npm run v1:lint
+npm run v1:typecheck
+npm run v1:build                     # report initial JS gzip vs the 200 KB budget, and the new lazy chunks
+npm run v1:test                      # all unit tests, including the new web tests
+npm test                             # v0 prototype, must stay 14/14
+npm run test:e2e -- --repeat-each=3  # all existing + new e2e tests, zero flakes
+```
+
+Plus:
+- **Part A:** proof on desktop Chromium that a stationary user stays "Live" on the peer's screen with the tab hidden for 6+ minutes (past Chromium's intensive throttling), and the return behaviour. State what you could not test on real mobile.
+- **Part B:** axe on the Keycloak page; screenshots; no external requests from the Keycloak page (DevTools network list).
+- **Part C:** a short screen recording or a screenshot sequence of playback; reduced-motion behaviour shown.
+- **Part D:** before/after screenshots of every signed-in state at desktop and 390 px, dark and light, in `docs/screenshots/phase-3.2/`; axe 0 serious or critical on the live map, history and playback views.
+- A 10-second performance trace on the live map with two users moving: no new long tasks, idle CPU low, animations paused when hidden.
+- Firefox and Safari (or say plainly that you could not) for the worker, the slider and the visual effects.
+
+Report honestly what you skipped, what failed and what is unverified. Never claim something works because it compiles.
+
+---
+
+## 12. Acceptance checklist
+
+- [ ] **A:** worker-driven heartbeat with a timer fallback; overdue heartbeat sent on return with a new `eventId`; honest UI notice; tests `[F3][#20]` green; STATUS updated with the mobile-suspension caveat.
+- [ ] **B:** `signal` Keycloak theme (parent `keycloak.v2`), self-hosted fonts, no external requests, ids `#username`/`#password`/`#kc-login` intact, axe clean, all reachable pages styled; Phase 4 hand-off note written.
+- [ ] **C:** playback bar with play/pause/seek/speed/gap compression, rAF playhead, keyboard and slider accessibility, reduced-motion behaviour, cleanup on toggle/delete/sign-out, no backend change, tests green.
+- [ ] **D:** audit and owner-approved list implemented; labels legible on the dark map; glass rim via tokens; marker depth without touching Leaflet transforms; echo pulse; collapsible permission card; shortcut hints; local-only palette commands.
+- [ ] Initial JS ≤ 200 KB gzip (and not larger than 162.84 KB plus a few KB unless justified); new code in lazy chunks.
+- [ ] Axe 0 serious or critical on every screen; 390 px verified; dark and light verified; reduced motion honoured everywhere.
+- [ ] `DESIGN.md` and `docs/plan/08-frontend.md` §12 match the code.
+- [ ] All unit tests and e2e (`--repeat-each=3`) green; v0 prototype 14/14; no backend change beyond section 5.
+- [ ] `docs/STATUS.md` has a Phase 3.2 section: what was built, how it was verified, the files that matter most, known limits, deviations.
