@@ -152,7 +152,7 @@ export function LoginOverlay() {
           </div>
 
           <div
-            className="signal-login-stage mt-7 flex flex-wrap items-center gap-2 border-t pt-5 text-[12px]"
+            className="signal-login-stage mt-7 border-t pt-5 text-[12px]"
             style={
               {
                 '--stage': 5,
@@ -161,39 +161,38 @@ export function LoginOverlay() {
               } as CSSProperties
             }
           >
-            <span>How it works:</span>
-            <span
-              className="font-mono-tabular rounded-full px-2.5 py-0.5 text-[11px]"
-              style={{
-                backgroundColor: 'var(--surface-2)',
-                border: '1px solid var(--border)',
-                color: 'var(--text)',
-              }}
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span>How it works</span>
+              <span
+                className="font-mono-tabular text-[11px]"
+                style={{ color: 'var(--text-muted)' }}
+                data-testid="login-pipeline-label"
+              >
+                Preview · simulated
+              </span>
+            </div>
+            <div
+              className="flex flex-wrap items-center gap-2"
+              aria-label="Simulated data pipeline: Socket.IO to Kafka to Map"
             >
-              Socket.IO
-            </span>
-            <span aria-hidden="true">→</span>
-            <span
-              className="font-mono-tabular rounded-full px-2.5 py-0.5 text-[11px]"
-              style={{
-                backgroundColor: 'var(--surface-2)',
-                border: '1px solid var(--border)',
-                color: 'var(--text)',
-              }}
-            >
-              Kafka
-            </span>
-            <span aria-hidden="true">→</span>
-            <span
-              className="font-mono-tabular rounded-full px-2.5 py-0.5 text-[11px]"
-              style={{
-                backgroundColor: 'var(--surface-2)',
-                border: '1px solid var(--border)',
-                color: 'var(--text)',
-              }}
-            >
-              Map
-            </span>
+              <span className="signal-login-pipe-node signal-login-pipe-node-1 font-mono-tabular">
+                Socket.IO
+              </span>
+              <span className="signal-login-pipe-link" aria-hidden="true">
+                <span className="signal-login-pipe-track" />
+                <span className="signal-login-pipe-packet signal-login-pipe-packet-1" />
+              </span>
+              <span className="signal-login-pipe-node signal-login-pipe-node-2 font-mono-tabular">
+                Kafka
+              </span>
+              <span className="signal-login-pipe-link" aria-hidden="true">
+                <span className="signal-login-pipe-track" />
+                <span className="signal-login-pipe-packet signal-login-pipe-packet-2" />
+              </span>
+              <span className="signal-login-pipe-node signal-login-pipe-node-3 font-mono-tabular">
+                Map
+              </span>
+            </div>
           </div>
         </section>
       </div>
