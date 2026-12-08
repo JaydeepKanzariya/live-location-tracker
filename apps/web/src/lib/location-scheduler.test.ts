@@ -5,7 +5,69 @@ import {
   LocationSendScheduler,
   type AckReaction,
 } from './location-scheduler.js';
+import type { WorkerInMessage, WorkerOutMessage } from './heartbeat.worker.js';
+import { createHeartbeatTimerBackend, type WorkerLike } from './worker-timer.js';
 import type { SelfLocalFix } from '../store/usePresenceStore.js';
+
+class StubWorker implements WorkerLike {
+  readonly posted: WorkerInMessage[] = [];
+  terminated = false;
+  private readonly messageListeners: Array<(event: MessageEvent<WorkerOutMessage>) => void> = [];
+  private readonly errorListeners: Array<(event: Event) => void> = [];
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  postMessage(message: WorkerInMessage): void {
+    this.posted.push(message);
+    if (message.type === 'cancel') {
+      if (message.kind === 'all') {
+        for (const h of this.timers.values()) clearTimeout(h);
+        this.timers.clear();
+      } else {
+        const h = this.timers.get(message.kind);
+        if (h) clearTimeout(h);
+        this.timers.delete(message.kind);
+      }
+      return;
+    }
+    const existing = this.timers.get(message.kind);
+    if (existing) clearTimeout(existing);
+    const handle = setTimeout(() => {
+      this.timers.delete(message.kind);
+      if (this.terminated) return;
+      const evt = {
+        data: { type: 'tick', kind: message.kind, token: message.token },
+      } as MessageEvent<WorkerOutMessage>;
+      for (const listener of this.messageListeners) {
+        listener(evt);
+      }
+    }, message.delayMs);
+    this.timers.set(message.kind, handle);
+  }
+
+  terminate(): void {
+    this.terminated = true;
+    for (const h of this.timers.values()) clearTimeout(h);
+    this.timers.clear();
+  }
+
+  addEventListener(
+    type: 'message' | 'error',
+    listener: ((event: MessageEvent<WorkerOutMessage>) => void) | ((event: Event) => void),
+  ): void {
+    if (type === 'message') {
+      this.messageListeners.push(listener as (event: MessageEvent<WorkerOutMessage>) => void);
+    } else {
+      this.errorListeners.push(listener as (event: Event) => void);
+    }
+  }
+
+  triggerError(): void {
+    const evt = new Event('error');
+    for (const listener of this.errorListeners) {
+      listener(evt);
+    }
+  }
+}
 
 const DEFAULT_SETTINGS: SessionSettings = {
   sendIntervalMs: 3_000,
@@ -156,5 +218,121 @@ describe('LocationSendScheduler', () => {
     vi.advanceTimersByTime(30_000);
     expect(sent).toHaveLength(2);
     expect(reactions.map((r) => r.kind)).toEqual(['rate_limited', 'session_expired']);
+  });
+
+  it('[F3][#20] drives heartbeat and trailing sends via Web Worker and terminates worker on stop/dispose', () => {
+    const createdWorkers: StubWorker[] = [];
+    const workerScheduler = new LocationSendScheduler({
+      getSettings: () => DEFAULT_SETTINGS,
+      sendUpdate: (payload) => sent.push(payload),
+      now: () => Date.now(),
+      uuid: () => {
+        seq += 1;
+        return `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
+      },
+      timerBackend: createHeartbeatTimerBackend({
+        createWorker: () => {
+          const w = new StubWorker();
+          createdWorkers.push(w);
+          return w;
+        },
+      }),
+    });
+
+    // Lazy creation: no worker exists before sharing starts
+    expect(createdWorkers).toHaveLength(0);
+    expect(workerScheduler.isWorkerActive).toBe(false);
+
+    workerScheduler.start();
+    const t0 = Date.now();
+    workerScheduler.onPosition(makeFix(23.0225, 72.5714, t0));
+    expect(sent).toHaveLength(1);
+    expect(createdWorkers).toHaveLength(1);
+    expect(workerScheduler.isWorkerActive).toBe(true);
+    expect(
+      createdWorkers[0]?.posted.some((m) => m.type === 'schedule' && m.kind === 'heartbeat'),
+    ).toBe(true);
+
+    // Worker fires heartbeat at 15 s with a brand-new eventId and occurredAt = now
+    vi.advanceTimersByTime(15_000);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.eventId).not.toBe(sent[0]?.eventId);
+    expect(sent[1]?.occurredAt).toBe(t0 + 15_000);
+
+    // Stop sharing terminates the worker immediately
+    workerScheduler.stop();
+    expect(createdWorkers[0]?.terminated).toBe(true);
+    expect(workerScheduler.isWorkerActive).toBe(false);
+
+    // No further ticks fire after stop
+    vi.advanceTimersByTime(30_000);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('[F3][#20] falls back cleanly to main-thread timers when Worker is unavailable or throws (CSP)', () => {
+    const fallbackScheduler = new LocationSendScheduler({
+      getSettings: () => DEFAULT_SETTINGS,
+      sendUpdate: (payload) => sent.push(payload),
+      now: () => Date.now(),
+      uuid: () => {
+        seq += 1;
+        return `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
+      },
+      timerBackend: createHeartbeatTimerBackend({
+        createWorker: () => {
+          throw new Error('Blocked by worker-src CSP');
+        },
+      }),
+    });
+
+    fallbackScheduler.start();
+    const t0 = Date.now();
+    fallbackScheduler.onPosition(makeFix(23.0225, 72.5714, t0));
+    expect(sent).toHaveLength(1);
+    expect(fallbackScheduler.isWorkerActive).toBe(false);
+
+    // Main-thread fallback timer still fires the 15 s stationary heartbeat
+    vi.advanceTimersByTime(15_000);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.occurredAt).toBe(t0 + 15_000);
+
+    fallbackScheduler.dispose();
+  });
+
+  it('[F3][#20] fails over to main-thread timers if the worker emits a runtime error mid-session', () => {
+    const workers: StubWorker[] = [];
+    const runtimeFallbackScheduler = new LocationSendScheduler({
+      getSettings: () => DEFAULT_SETTINGS,
+      sendUpdate: (payload) => sent.push(payload),
+      now: () => Date.now(),
+      uuid: () => {
+        seq += 1;
+        return `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`;
+      },
+      timerBackend: createHeartbeatTimerBackend({
+        createWorker: () => {
+          const w = new StubWorker();
+          workers.push(w);
+          return w;
+        },
+      }),
+    });
+
+    runtimeFallbackScheduler.start();
+    runtimeFallbackScheduler.onPosition(makeFix(23.0225, 72.5714, Date.now()));
+    expect(sent).toHaveLength(1);
+
+    // After 5 s, worker crashes with error event -> remaining 10 s must transfer to main thread
+    vi.advanceTimersByTime(5_000);
+    workers[0]?.triggerError();
+    expect(workers[0]?.terminated).toBe(true);
+    expect(runtimeFallbackScheduler.isWorkerActive).toBe(false);
+
+    vi.advanceTimersByTime(9_999);
+    expect(sent).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sent).toHaveLength(2);
+
+    runtimeFallbackScheduler.dispose();
   });
 });
