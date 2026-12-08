@@ -61,10 +61,10 @@ At the end of each phase: run the checks listed, update `docs/STATUS.md`, and po
 *Check:* replay test (crash before offset commit, then restart, row count unchanged); stop Postgres for 60 s while publishing, then confirm all rows arrive after restart; Kafka UI shows all consumer groups with lag near 0. **Status: done 2026-12-02 (PR #2); CI green including test:stack.**
 
 **Phase 3: Frontend.** React + Vite app per `docs/plan/08-frontend.md` Parts 2 and 3, including all states (signed out, permission prompt/denied/unavailable, reconnecting, expired session, empty, history).
-*Check:* Playwright two-user test (alice and bob logged in through Keycloak, geolocation mocked) proves alice's marker moves on bob's map and disappears after logout. Run through `DESIGN.md`'s "not made by a template" checklist. Take screenshots.
+*Check:* Playwright two-user test (alice and bob logged in through Keycloak, geolocation mocked) proves alice's marker moves on bob's map and disappears after logout. Run through `DESIGN.md`'s "not made by a template" checklist. Take screenshots. **Status: done 2026-12-04 (PR #4 / `ebdc20f`); PR CI green; 18/18 Playwright runs with `--repeat-each=3`.**
 
 **Phase 4: Production-grade.** OpenTelemetry traces through Kafka headers, Grafana dashboards, batched `location:batch` emits, Dockerfiles, Caddy, deploy to a VM with HTTPS, Artillery load test (1k sockets).
-*Check:* live URL logs in and shows two users moving; trace of one event across gateway, Kafka and consumers; load-test numbers recorded.
+*Check:* live URL logs in and shows two users moving; trace of one event across gateway, Kafka and consumers; load-test numbers recorded; `npm run test:e2e` runs in CI; `TRUST_PROXY=1` set behind Caddy; Esri tile terms checked; tested on a real phone.
 
 **Phase 5: Ship.** Final README (all sections the assignment requires, architecture diagram, trade-offs, load numbers), accurate `.env.example`, demo script.
 *Check:* a fresh clone follows the README and works.

@@ -18,10 +18,10 @@ Real-time location sharing. Signed-in users share their position from the browse
 
 This repository holds two versions side by side:
 
-| Version                       | Where                                                             | State                                                                                                                            | Run it                                        |
-| ----------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.              | [Setup](#setup)                               |
-| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–2 (foundations, auth + gateway, pipelines) are merged; Phase 3 (frontend) is built and awaiting merge. | [v1 development](#v1-development-in-progress) |
+| Version                       | Where                                                             | State                                                                                                                          | Run it                                        |
+| ----------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.            | [Setup](#setup)                               |
+| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–3 (foundations, auth + gateway, pipelines, frontend) are merged; Phase 4 (production-grade) is next. | [v1 development](#v1-development-in-progress) |
 
 - Plan: [`docs/plan/`](docs/plan/00-overview.md) (all of it in one file: [`docs/PLAN-COMPLETE.md`](docs/PLAN-COMPLETE.md))
 - Visual design rules: [`DESIGN.md`](DESIGN.md)
@@ -383,7 +383,7 @@ v1 rebuilds the same system as a TypeScript monorepo with production-grade piece
 | 0 · Foundations      | workspace, shared packages, Compose infra, CI                                   | **Done** (PR #0 / `6787cb6`; CI green)                    |
 | 1 · Auth + gateway   | OIDC BFF, Socket.IO auth, validation, dedupe, rate limit, producer, broadcaster | **Done** (PR #1 / `68b83c1`; CI green)                    |
 | 2 · Pipelines        | history-writer, presence-projector, DLQ, history API, hardening                 | **Done** (PR #2 / `ab3ce63`; hardening PR #3 / `b7705f0`) |
-| 3 · Frontend         | React + Vite + Leaflet, the "Signal" design                                     | **Built** on `phase-3/frontend`; awaiting PR and CI       |
+| 3 · Frontend         | React + Vite + Leaflet, the "Signal" design                                     | **Done** (PR #4 / `ebdc20f`)                              |
 | 4 · Production-grade | tracing, dashboards, Docker images, HTTPS deploy, load test                     | Planned                                                   |
 | 5 · Ship             | final README, demo                                                              | Planned                                                   |
 

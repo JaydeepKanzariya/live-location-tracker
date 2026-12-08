@@ -5,11 +5,11 @@
 - **Phase 1 (Auth + gateway): DONE 2026-12-01.** PR #1 merged to `main` (commit `68b83c1`). Real login as `alice` through Keycloak verified in a browser by the owner.
 - **Phase 2 (Pipelines: history-writer, presence-projector, history API): DONE 2026-12-02.** Merged to `main` via PR #2 on 2026-12-02 (merge commit `ab3ce63`), CI green including `test:stack`.
 - **Phase 2.1 (Hardening): DONE 2026-12-02.** Merged to `main` via PR #3 (commit `b7705f0`).
-- **Phase 3 (Frontend): IN REVIEW** on branch `phase-3/frontend`.
+- **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 
 ---
 
-## Phase 3 Frontend (on `phase-3/frontend`)
+## Phase 3 Frontend (merged via PR #4, `ebdc20f`)
 
 ### What was built
 1. **Signal visual system (`apps/web/src/styles/signal.css`, `apps/web/src/components/`):**
@@ -219,10 +219,17 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 ---
 
 ## Upcoming Phase Checklists
-- **Phase 4 (Production / Caddy):**
+- **Phase 4 (Production / Caddy), next:**
   - **Required:** Set `TRUST_PROXY=1` (hop count) in the gateway environment behind Caddy so HTTP and Socket.IO rate limits key on the real client IP instead of Caddy's IP.
   - Have Caddy serve `apps/web/dist` and reverse-proxy `/auth`, `/api`, and `/socket.io` to the gateway (do not add static file serving to the gateway).
-  - Optionally wire `npm run test:e2e` into `.github/workflows/ci.yml` alongside Playwright Chromium installation.
+  - **Wire `npm run test:e2e` into `.github/workflows/ci.yml`** (Playwright Chromium install cached by version, Compose stack + `v1:db:migrate`, upload `apps/web/test-results/` and `playwright-report/` on failure). Known limit #21.
+  - **Check Esri's tile terms** before the public deploy (Esri Gray Canvas replaced CARTO; attribution is shown on the map). Known limit #22.
+  - Production OIDC/Keycloak redirect and post-logout URIs for the real HTTPS origin; `NODE_ENV=production` guards (`__Host-` cookies, `SESSION_SECRET`, `SESSION_ENCRYPTION_KEY`).
+  - Plan scope unchanged: OpenTelemetry traces through Kafka headers, Grafana dashboards, batched `location:batch` emits, Dockerfiles, Caddy + HTTPS VM deploy, Artillery 1k-socket load test.
+  - **Test on a real phone** (iOS Safari and Android Chrome) before recording the demo; Phase 3 was verified only in desktop Chromium and a 390 px viewport.
+- **Phase 3.1 (optional, login page UI polish):** scoped brief in [`docs/UI-IMPROVEMENT-BRIEF.md`](UI-IMPROVEMENT-BRIEF.md), meant to be given to a separate builder (Gemini / Antigravity). Branch `phase-3.1/login-ui` from `main`. Owner decisions already made: login stays always dark, card stays solid (specular rim and shadow layers only, no glass), themed Keycloak page is out of scope. Time-box about half a day to one day; Phase 4 takes priority for grading.
+- **Phase 5 (Ship):** final README (architecture diagram, socket and Kafka event flow, trade-offs, load numbers, demo link, assumptions and limitations); accurate `.env.example`; fresh-clone test.
+  - **Prototype to `legacy/`:** only after the fresh-clone test and the recorded demo, and only with the owner's approval. Tag first (`git tag prototype-final`), do it in one separate commit, and update root `package.json` scripts, the `test/` and `scripts/` imports, the CI `npm test` step, `.prettierignore` and `eslint.config.mjs`, the root `docker-compose.yml` docs, and the README Setup section.
 
 ---
 
@@ -240,12 +247,19 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 | Dev origin & proxy (Phase 3 owner decision) | Direct gateway/CORS or gateway static serving | Single origin via Vite `:5173` proxy (`/auth`, `/api`, `/socket.io` -> `:3000`); `APP_BASE_URL=http://localhost:5173` in dev; no static file serving in gateway | Keeps `SameSite=Lax` HttpOnly session cookies first-party in dev and mirrors Phase 4 Caddy reverse-proxy architecture |
 | Own marker rendering & echo (Phase 3 owner decision) | Wait for Kafka echo before drawing own marker | Own marker draws immediately from local GPS fix; peers come strictly from Kafka-backed socket events; own echo in `location:batch` confirms position + updates same-device latency pill; `> 10 s` without echo shows `"Not confirmed"` | Instant local responsiveness while keeping Kafka visibly verified in the status pill without weakening Rule 1 for peers |
 | Basemap tile provider (Phase 3) | CARTO Dark Matter / Voyager (`basemaps.cartocdn.com`) | Esri World Dark Gray Canvas / Light Gray Canvas + Reference label layers (`server.arcgisonline.com`) | Anonymous CARTO raster tile URLs now return `"API KEY REQUIRED"` watermark tiles (`ETag: "wm-da89c20e77c1-dark"`); Esri Canvas provides matching minimalist dark/light non-OSM tiles with no API key required |
+| Login page visual decisions (Phase 3.1, owner decisions) | Plan §9: solid login card over a dark map; light theme follows saved theme elsewhere | Login stays **always dark**; card stays **solid** (depth from specular rim and shadow layers only, no glass); themed Keycloak page deferred as a separate change | Consistent dark hero with no light/dark flash; safest text contrast over a bright map; Keycloak theme lives outside `apps/web` and needs its own approval |
 | Logout form content-type (Phase 3 gateway fix) | `POST /auth/logout` had no form body parser | Added an `application/x-www-form-urlencoded` content-type parser scoped to `/auth/logout` only (encapsulated Fastify scope, body ignored, 1 KB limit) in `apps/gateway/src/auth/routes.ts` | Plain HTML `<form method="POST" action="/auth/logout">` sends `application/x-www-form-urlencoded` by default, which Fastify rejected with `415 FST_ERR_CTP_INVALID_MEDIA_TYPE` |
 
 ---
 
 ## Later (Deferred / Out of Scope for Now)
 - Socket.IO Redis adapter for cross-pod immediate logout/expiry fan-out (Phase 4)
+- **Themed Keycloak login page** (CSS/FTL theme in `infra/keycloak`) so the screen after "Sign in" matches the app; outside `apps/web`, needs owner approval.
+- **Live-map HUD UI polish** (separate from the login brief): brighter dark-basemap labels by moving the Esri Reference layer into its own Leaflet pane (the dark tile-pane filter currently darkens the labels too), a specular rim on the three glass pieces using per-theme tokens, 2.5D marker depth, Kafka-echo heartbeat on the latency pill, collapsible permission-denied card, shortcut hints in dock tooltips. Needs its own brief; review notes: keep the orange accent (lime/cyan collide with peer hues), keep light accent `#C2410C`, never reset `transform` on `.leaflet-marker-icon` / `.signal-marker-wrapper`, and use the real class names.
+- **Local-rule "smart" command palette** (natural-language-style commands such as "fly to bob", "show idle", parsed locally; no external AI calls because location data is sensitive).
+- **Lazy-loaded Three.js login hero** (stretch; must stay out of the initial bundle and fall back cleanly).
+- Move the heartbeat tick into a Web Worker or react to `visibilitychange` (known limit #20).
+- PR #3's description was never applied (the `gh` work account cannot edit PRs); PR #4's description was pasted manually. Not worth fixing retroactively.
 - `GET /api/presence/near` Redis `GEOSEARCH` endpoint (COULD)
 - TimescaleDB `daily_user_stats` continuous aggregate (COULD)
 - H3 viewport-scoped fan-out (COULD)
