@@ -21,6 +21,9 @@ Tokens only; never hard-code a hex in a component. Dark is default.
 | `--text-faint` (decorative only) | `#626872` | `#8A8F99` |
 | `--accent` / `--accent-ink` | `#FF7A45` / `#0A0B0D` | `#C2410C` / `#FFFFFF` |
 | `--ok` / `--warn` / `--bad` | `#3DD68C` / `#F5A524` / `#F0524F` | `#15803D` / `#B45309` / `#B91C1C` |
+| `--specular` / `--rim-shade` | `rgb(255 255 255 / 0.14)` / `rgb(0 0 0 / 0.45)` | `rgb(255 255 255 / 0.85)` / `rgb(20 21 26 / 0.10)` |
+
+The signed-out login screen stays **always dark** (redefining the dark tokens on its wrapper so a saved light preference never turns the login card white over the dark preview map). The session-expired modal continues to follow the user's saved theme.
 
 Peers use 7 desaturated hues (95, 140, 180, 220, 260, 300, 340) via `oklch`, chosen from a hash of the user id. Orange is never used for a peer.
 
@@ -46,6 +49,7 @@ Peers use 7 desaturated hues (95, 140, 180, 220, 260, 300, 340) via `oklch`, cho
 Two surface types:
 - **Glass**, only on the status island, avatar stack and action dock: `rgb(16 18 21 / .6)`, `backdrop-filter: blur(20px) saturate(140%)`, a `0 0 0 1px rgb(255 255 255 / .10)` hairline ring and a deep soft shadow. Solid `--surface` fallback when blur is unsupported.
 - **Solid**, for everything large (expanded list, bottom sheet, modals, toasts): `--surface` at about 92% opacity, 1 px `--border`, one layered shadow.
+- **Login card (solid with depth):** stays solid (`--solid-bg`, never blurred glass) so text contrast stays safely above 4.5:1. Uses dedicated `.signal-login-*` rules (leaving `.signal-solid` untouched) to add a subtle top specular rim (`--specular`), inner rim shade (`--rim-shade`), layered depth shadows, and a restrained warm `--accent-rgb` radial aura behind the card.
 
 Never blur a large area. A 3 to 4% noise layer covers the app chrome, not the map.
 
@@ -61,7 +65,7 @@ Markers: peer = 32 px circle with initials and a hue ring; you = 36 px accent fi
 
 ## Motion
 
-Durations 80 / 150 / 250 / 400 ms. Easings: enter `cubic-bezier(.16,1,.3,1)`, exit `cubic-bezier(.7,0,.84,0)`, move `cubic-bezier(.65,0,.35,1)`. Stagger 60 ms, capped at about 600 ms total. Animate only `transform`, `opacity`, `filter`. HUD panels use a spring `{ stiffness: 380, damping: 30 }`. Markers glide with `requestAnimationFrame` (never a CSS transition on the Leaflet marker element). Honour `prefers-reduced-motion`.
+Durations 80 / 150 / 250 / 400 ms. Easings: enter `cubic-bezier(.16,1,.3,1)`, exit `cubic-bezier(.7,0,.84,0)`, move `cubic-bezier(.65,0,.35,1)`. Stagger 60 ms, capped at about 600 ms total. Animate only `transform`, `opacity`, `filter` (plus low-alpha box-shadow glow on the login CTA). HUD panels use a spring `{ stiffness: 380, damping: 30 }`. Markers glide with `requestAnimationFrame` (never a CSS transition on the Leaflet marker element). On the login screen: staged entrance (≤ 600 ms, no transform on the Sign in `<a>` itself, `"move."` stays real unsplit text), an animated `Socket.IO → Kafka → Map` pipeline pulse labelled `Preview · simulated`, and an imperative DPR-capped (≤ 1.5) preview-map canvas showing glowing moving peers, fading comet trails, and occasional soft ping rings. Every login animation pauses when the tab is hidden and switches off or settles immediately under `prefers-reduced-motion`.
 
 ## Do's and Don'ts
 

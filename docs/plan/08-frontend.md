@@ -368,9 +368,11 @@ Check current versions of every package before installing.
 
 ## 9. Login page
 
-- Full-viewport map behind, dark basemap, centred on the default city, **drifting simulated dots** (6–10 fake peers on slow loops, no network needed).
-- Left-aligned card, not centred: serif headline *"Watch it move."*, one sentence of real copy, one **Sign in** button (accent), and a small "How it works: Socket.IO → Kafka → map" line with the three words as quiet chips.
-- No illustration, no gradient text, no emoji.
+- **Always dark:** the signed-out login gate always renders with dark tokens (explicitly scoped on its wrapper so a persisted `light` theme in `localStorage` cannot bleed into the login card). The session-expired modal still follows the user's saved theme.
+- **Full-viewport preview map behind:** dark Esri basemap centred on the default city, opt-in smooth tile fade-in, and un-dimmed Esri Reference labels rendered in a dedicated preview-only Leaflet pane (`z-index: 250`, `pointer-events: none`) so `LiveMap` stays untouched. An imperative, DPR-capped (≤ 1.5) canvas layer animates 8–9 glowing simulated peers along curved paths with fading comet trails and occasional soft ping rings (zero network, zero Socket.IO; pauses when the tab is hidden; falls back to static dots under `prefers-reduced-motion` or when canvas is unavailable).
+- **Left-aligned solid card** (never blurred glass; enhanced via `.signal-login-*` specular rim `--specular`, inner `--rim-shade`, layered shadow, and a restrained warm `--accent-rgb` radial aura behind the card): staged entrance ≤ 600 ms, serif headline *"Watch it move."* (real unsplit text), concise real copy, one **Sign in** `<a>` button (accent, breathing shadow glow, hover sheen, inner arrow slide, zero transform animation on the `<a>` itself), and an animated **"How it works: Socket.IO → Kafka → Map"** pipeline strip clearly labelled **`Preview · simulated`** (contrast ≥ 4.5:1).
+- Dev-only (`import.meta.env.DEV`) demo-accounts hint (`alice / alice`, `bob / bob`) stripped from production builds. Error banner dismiss button preserves a compact visual icon inside a ≥ 44 px hit area.
+- No illustration, no gradient text, no emoji, no pointer tilt, no fake numeric telemetry.
 
 ## 10. Empty, error and edge states (each designed)
 
@@ -402,7 +404,8 @@ Check current versions of every package before installing.
 - [ ] One icon set, no emoji in the UI
 - [ ] Map tiles are not default OSM
 - [ ] Every state in section 10 has been designed, not left as a blank
-- [ ] Animations all use the shared tokens in section 7
+- [ ] Animations all use the shared tokens in section 7, pause when hidden, and honour `prefers-reduced-motion`
+- [ ] Signed-out login screen stays always dark, keeps its card solid (specular rim/shadow only, no blur), and labels simulated pipeline visuals clearly (`Preview · simulated`)
 
 ## Reconciliation with Part 2
 
