@@ -42,6 +42,29 @@ test.describe('Signal Live Location Tracker e2e', () => {
     await expect(page.getByTestId('login-error-banner')).toContainText(/expired/i);
     expect(socketRequests).toEqual([]);
 
+    // Open /auth/login on a fresh page so PreviewMap tiles cannot pollute the Keycloak
+    // network check; verify zero external requests, signal theme CSS, form ids, and axe.
+    const kcPage = await context.newPage();
+    const keycloakExternalRequests: string[] = [];
+    kcPage.on('request', (req) => {
+      const u = req.url();
+      if (
+        !u.startsWith('http://localhost:5173/') &&
+        !u.startsWith('http://localhost:8080/') &&
+        !u.startsWith('data:')
+      ) {
+        keycloakExternalRequests.push(u);
+      }
+    });
+    await kcPage.goto('/auth/login');
+    await kcPage.waitForURL(/localhost:8080\/realms\/tracker/, { timeout: 20_000 });
+    await expect(kcPage.locator('#username')).toBeVisible();
+    await expect(kcPage.locator('#password')).toBeVisible();
+    await expect(kcPage.locator('#kc-login')).toBeVisible();
+    await expect(kcPage.locator('link[href*="/login/signal/css/signal.css"]')).toHaveCount(1);
+    expect(keycloakExternalRequests).toEqual([]);
+    await assertNoSeriousA11yViolations(kcPage, 'themed Keycloak login page');
+
     await context.close();
   });
 
@@ -369,5 +392,123 @@ test.describe('Signal Live Location Tracker e2e', () => {
     expect(driftAfterSnap).toBeLessThan(0.5);
 
     await context.close();
+  });
+
+  test('[F3][#20] zero workers or /socket.io while signed out; visibilitychange return delivers catch-up update via Kafka and terminates worker on stop', async ({
+    browser,
+  }) => {
+    const aliceCtx = await browser.newContext({
+      permissions: ['geolocation'],
+      geolocation: { latitude: 23.0225, longitude: 72.5714, accuracy: 8 },
+    });
+    const bobCtx = await browser.newContext({
+      permissions: ['geolocation'],
+      geolocation: { latitude: 23.024, longitude: 72.573, accuracy: 10 },
+    });
+    await stubCartoTiles(aliceCtx);
+    await stubCartoTiles(bobCtx);
+
+    // Spy on Worker creation and termination without interfering with real Worker behaviour
+    await aliceCtx.addInitScript(() => {
+      const stats = { created: 0, terminated: 0 };
+      (window as unknown as { __lltWorkerStats: typeof stats }).__lltWorkerStats = stats;
+      const NativeWorker = window.Worker;
+      class TrackedWorker extends NativeWorker {
+        constructor(scriptURL: string | URL, options?: WorkerOptions) {
+          super(scriptURL, options);
+          stats.created += 1;
+        }
+        override terminate(): void {
+          stats.terminated += 1;
+          super.terminate();
+        }
+      }
+      window.Worker = TrackedWorker;
+    });
+
+    const alicePage = await aliceCtx.newPage();
+    const bobPage = await bobCtx.newPage();
+
+    const signedOutSocketRequests: string[] = [];
+    alicePage.on('request', (req) => {
+      if (req.url().includes('/socket.io')) {
+        signedOutSocketRequests.push(req.url());
+      }
+    });
+
+    // While signed out: zero /socket.io requests and zero Web Workers created
+    await alicePage.goto('/');
+    await expect(alicePage.getByTestId('login-card')).toBeVisible();
+    expect(signedOutSocketRequests).toEqual([]);
+    const signedOutWorkers = await alicePage.evaluate(
+      () =>
+        (window as unknown as { __lltWorkerStats?: { created: number; terminated: number } })
+          .__lltWorkerStats?.created ?? 0,
+    );
+    expect(signedOutWorkers).toBe(0);
+
+    // Sign in both users
+    await loginViaKeycloak(alicePage, 'alice', 'alice');
+    await loginViaKeycloak(bobPage, 'bob', 'bob');
+
+    // Start sharing as Alice -> heartbeat Web Worker starts and Bob sees Alice Live
+    await alicePage.getByTestId('share-toggle').click();
+    await expect(alicePage.getByTestId('echo-status-pill')).toContainText('Confirmed', {
+      timeout: 15_000,
+    });
+    const aliceOnBobMap = bobPage.locator('[data-peer-name="Alice Rider"]');
+    await expect(aliceOnBobMap).toBeVisible({ timeout: 15_000 });
+    await expect(aliceOnBobMap).toHaveAttribute('data-stale', 'false');
+
+    const activeWorkerStats = await alicePage.evaluate(
+      () =>
+        (window as unknown as { __lltWorkerStats: { created: number; terminated: number } })
+          .__lltWorkerStats,
+    );
+    expect(activeWorkerStats.created).toBeGreaterThanOrEqual(1);
+
+    // Simulate tab going hidden, moving slightly, then returning to visible
+    await alicePage.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await aliceCtx.setGeolocation({ latitude: 23.0232, longitude: 72.5721, accuracy: 8 });
+
+    await alicePage.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => 'visible',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    // Catch-up update reaches Bob through Kafka and Alice stays Live
+    await expect
+      .poll(
+        async () => {
+          const lat = Number(await aliceOnBobMap.getAttribute('data-lat'));
+          const lng = Number(await aliceOnBobMap.getAttribute('data-lng'));
+          const stale = await aliceOnBobMap.getAttribute('data-stale');
+          return { lat: Number(lat.toFixed(4)), lng: Number(lng.toFixed(4)), stale };
+        },
+        { timeout: 15_000 },
+      )
+      .toEqual({ lat: 23.0232, lng: 72.5721, stale: 'false' });
+
+    // Stopping sharing terminates the heartbeat Web Worker
+    await alicePage.getByTestId('share-toggle').click();
+    const afterStopStats = await alicePage.evaluate(
+      () =>
+        (window as unknown as { __lltWorkerStats: { created: number; terminated: number } })
+          .__lltWorkerStats,
+    );
+    expect(afterStopStats.terminated).toBeGreaterThanOrEqual(1);
+
+    await aliceCtx.close();
+    await bobCtx.close();
   });
 });

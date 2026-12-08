@@ -5,6 +5,7 @@ import {
   type SessionSettings,
 } from '@llt/contracts';
 import type { SelfLocalFix } from '../store/usePresenceStore.js';
+import { createHeartbeatTimerBackend, type TimerBackend } from './worker-timer.js';
 
 export const MIN_MOVEMENT_METERS = 3;
 
@@ -25,9 +26,11 @@ export interface AckReaction {
 export interface LocationSchedulerDeps {
   getSettings: () => SessionSettings;
   sendUpdate: (payload: ClientLocationUpdate) => void;
-  onAckReaction?: (reaction: AckReaction) => void;
+  onAckReaction?: (reaction: AckReaction, eventId?: string) => void;
   now?: () => number;
   uuid?: () => string;
+  /** Optional timer backend override; defaults to the Web Worker timer with setTimeout fallback. */
+  timerBackend?: TimerBackend;
 }
 
 /**
@@ -80,17 +83,38 @@ export function interpretLocationAck(ack: LocationUpdateAck): AckReaction {
 export class LocationSendScheduler {
   private readonly now: () => number;
   private readonly uuid: () => string;
+  private readonly timers: TimerBackend;
   private active = false;
   private lastFix: SelfLocalFix | null = null;
   private lastSentFix: SelfLocalFix | null = null;
   private lastSentAt: number | null = null;
+  private lastAckedAt: number | null = null;
   private backoffUntil = 0;
-  private trailingTimer: ReturnType<typeof setTimeout> | null = null;
-  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  private hasTrailingPending = false;
 
   constructor(private readonly deps: LocationSchedulerDeps) {
     this.now = deps.now ?? Date.now;
     this.uuid = deps.uuid ?? (() => crypto.randomUUID());
+    this.timers = deps.timerBackend ?? createHeartbeatTimerBackend();
+  }
+
+  get isWorkerActive(): boolean {
+    return this.timers.isWorkerActive;
+  }
+
+  getLastSentAt(): number | null {
+    return this.lastSentAt;
+  }
+
+  getLastAckedAt(): number | null {
+    return this.lastAckedAt;
+  }
+
+  isHeartbeatOverdue(nowMs: number = this.now()): boolean {
+    if (!this.active || !this.lastFix) return false;
+    if (this.lastSentAt === null) return true;
+    const settings = this.deps.getSettings();
+    return nowMs - this.lastSentAt >= Math.max(settings.heartbeatMs, settings.minIntervalMs);
   }
 
   start(): void {
@@ -98,6 +122,7 @@ export class LocationSendScheduler {
     this.active = true;
     this.lastSentAt = null;
     this.lastSentFix = null;
+    this.lastAckedAt = null;
     if (this.lastFix) {
       this.trySend(this.lastFix, true);
     }
@@ -105,11 +130,17 @@ export class LocationSendScheduler {
 
   stop(): void {
     this.active = false;
-    this.clearTimers();
+    this.hasTrailingPending = false;
+    this.timers.dispose();
     this.lastFix = null;
     this.lastSentFix = null;
     this.lastSentAt = null;
+    this.lastAckedAt = null;
     this.backoffUntil = 0;
+  }
+
+  dispose(): void {
+    this.stop();
   }
 
   /** Called when session:ready updates timings mid-session. */
@@ -118,14 +149,13 @@ export class LocationSendScheduler {
     this.scheduleHeartbeat();
   }
 
-  onPosition(fix: SelfLocalFix): void {
+  onPosition(fix: SelfLocalFix): string | null {
     this.lastFix = fix;
-    if (!this.active) return;
+    if (!this.active) return null;
 
     // First fix after starting: send right away (respecting backoff if any).
     if (this.lastSentAt === null || this.lastSentFix === null) {
-      this.trySend(fix, false);
-      return;
+      return this.trySend(fix, false);
     }
 
     const movedM = haversineMeters(
@@ -135,7 +165,7 @@ export class LocationSendScheduler {
 
     if (movedM < MIN_MOVEMENT_METERS) {
       // Stationary: let the heartbeat timer keep presence alive.
-      return;
+      return null;
     }
 
     const settings = this.deps.getSettings();
@@ -148,23 +178,48 @@ export class LocationSendScheduler {
 
     if (delayMs <= 0) {
       this.clearTrailingTimer();
-      this.trySend(fix, false);
-    } else if (!this.trailingTimer) {
-      this.trailingTimer = setTimeout(() => {
-        this.trailingTimer = null;
-        if (this.active && this.lastFix) {
-          this.trySend(this.lastFix, false);
-        }
-      }, delayMs);
+      return this.trySend(fix, false);
+    } else if (!this.hasTrailingPending) {
+      this.scheduleTrailing(delayMs, false);
     }
+    return null;
   }
 
-  handleAck(ack: LocationUpdateAck): AckReaction {
+  /**
+   * Sends a fresh GPS fix obtained on tab return.
+   * When `forceIfOverdue` is true (heartbeat overdue or socket just reconnected), sends the
+   * fresh fix as a normal update even if coordinates match the prior fix, resetting the
+   * heartbeat timer so no duplicate heartbeat fires. Otherwise falls back to normal movement rules.
+   */
+  sendPositionOnReturn(fix: SelfLocalFix, forceIfOverdue: boolean): string | null {
+    this.lastFix = fix;
+    if (!this.active) return null;
+    if (forceIfOverdue) {
+      this.clearTrailingTimer();
+      return this.trySend(fix, false);
+    }
+    return this.onPosition(fix);
+  }
+
+  /**
+   * Sends one normal heartbeat (last fix, new eventId, occurredAt = now) only if a heartbeat
+   * is overdue. Used as fallback when returning from a suspended tab without a fresh fix in time.
+   */
+  sendHeartbeatIfOverdue(): string | null {
+    if (!this.isHeartbeatOverdue()) return null;
+    if (!this.lastFix) return null;
+    this.clearTrailingTimer();
+    return this.trySend(this.lastFix, true);
+  }
+
+  handleAck(ack: LocationUpdateAck, eventId?: string): AckReaction {
     const reaction = interpretLocationAck(ack);
     const nowMs = this.now();
     const settings = this.deps.getSettings();
 
-    if (reaction.kind === 'rate_limited') {
+    if (reaction.kind === 'accepted' || reaction.kind === 'duplicate') {
+      this.lastAckedAt = nowMs;
+    } else if (reaction.kind === 'rate_limited') {
       const waitMs = reaction.retryAfterMs ?? settings.minIntervalMs;
       this.backoffUntil = Math.max(this.backoffUntil, nowMs + waitMs);
       this.rescheduleTimersAfterBackoff();
@@ -176,18 +231,18 @@ export class LocationSendScheduler {
       this.stop();
     }
 
-    this.deps.onAckReaction?.(reaction);
+    this.deps.onAckReaction?.(reaction, eventId);
     return reaction;
   }
 
   /** Re-sends the last known position immediately (e.g. after socket reconnect). */
-  flushNow(): void {
-    if (!this.active || !this.lastFix) return;
-    this.trySend(this.lastFix, true);
+  flushNow(): string | null {
+    if (!this.active || !this.lastFix) return null;
+    return this.trySend(this.lastFix, true);
   }
 
-  private trySend(fix: SelfLocalFix, isHeartbeat: boolean): void {
-    if (!this.active) return;
+  private trySend(fix: SelfLocalFix, isHeartbeat: boolean): string | null {
+    if (!this.active) return null;
     const nowMs = this.now();
     const settings = this.deps.getSettings();
 
@@ -198,18 +253,13 @@ export class LocationSendScheduler {
 
     if (nowMs < minAllowedAt) {
       const waitMs = minAllowedAt - nowMs;
-      this.clearTrailingTimer();
-      this.trailingTimer = setTimeout(() => {
-        this.trailingTimer = null;
-        if (this.active && this.lastFix) {
-          this.trySend(this.lastFix, isHeartbeat);
-        }
-      }, waitMs);
-      return;
+      this.scheduleTrailing(waitMs, isHeartbeat);
+      return null;
     }
 
+    const eventId = this.uuid();
     const payload: ClientLocationUpdate = {
-      eventId: this.uuid(),
+      eventId,
       lat: fix.lat,
       lng: fix.lng,
       accuracyM: fix.accuracyM,
@@ -224,50 +274,43 @@ export class LocationSendScheduler {
     this.lastSentFix = fix;
     this.deps.sendUpdate(payload);
     this.scheduleHeartbeat();
+    return eventId;
   }
 
   private scheduleHeartbeat(): void {
-    if (this.heartbeatTimer) {
-      clearTimeout(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.timers.cancel('heartbeat');
     if (!this.active || !this.lastFix) return;
     const settings = this.deps.getSettings();
     const delayMs = Math.max(settings.heartbeatMs, settings.minIntervalMs);
-    this.heartbeatTimer = setTimeout(() => {
-      this.heartbeatTimer = null;
+    this.timers.schedule('heartbeat', delayMs, () => {
       if (this.active && this.lastFix) {
         this.trySend(this.lastFix, true);
       }
-    }, delayMs);
+    });
+  }
+
+  private scheduleTrailing(delayMs: number, isHeartbeat: boolean): void {
+    this.hasTrailingPending = true;
+    this.timers.schedule('trailing', delayMs, () => {
+      this.hasTrailingPending = false;
+      if (this.active && this.lastFix) {
+        this.trySend(this.lastFix, isHeartbeat);
+      }
+    });
   }
 
   private rescheduleTimersAfterBackoff(): void {
     if (!this.active) return;
-    if (this.trailingTimer && this.lastFix) {
-      this.clearTrailingTimer();
+    if (this.hasTrailingPending && this.lastFix) {
       const waitMs = Math.max(0, this.backoffUntil - this.now());
-      this.trailingTimer = setTimeout(() => {
-        this.trailingTimer = null;
-        if (this.active && this.lastFix) {
-          this.trySend(this.lastFix, false);
-        }
-      }, waitMs);
+      this.scheduleTrailing(waitMs, false);
     }
   }
 
   private clearTrailingTimer(): void {
-    if (this.trailingTimer) {
-      clearTimeout(this.trailingTimer);
-      this.trailingTimer = null;
-    }
-  }
-
-  private clearTimers(): void {
-    this.clearTrailingTimer();
-    if (this.heartbeatTimer) {
-      clearTimeout(this.heartbeatTimer);
-      this.heartbeatTimer = null;
+    if (this.hasTrailingPending) {
+      this.hasTrailingPending = false;
+      this.timers.cancel('trailing');
     }
   }
 }

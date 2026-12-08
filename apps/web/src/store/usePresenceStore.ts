@@ -53,6 +53,8 @@ export interface SelfEchoState {
   unconfirmedSince: number | null;
   lastSentAt: number | null;
   lastSentEventId: string | null;
+  /** Local timestamp of the last `ok: true` server ack for an own `location:update`. */
+  lastAckedAt: number | null;
   lastConfirmedAt: number | null;
   lastConfirmedEventId: string | null;
   lastPartition: number | null;
@@ -118,6 +120,7 @@ function createInitialSelfEcho(): SelfEchoState {
     unconfirmedSince: null,
     lastSentAt: null,
     lastSentEventId: null,
+    lastAckedAt: null,
     lastConfirmedAt: null,
     lastConfirmedEventId: null,
     lastPartition: null,
@@ -228,18 +231,24 @@ export const usePresenceStore = create<PresenceStoreState>((set, get) => ({
 
   recordOwnAck: (meta) =>
     set((state) => {
+      const nowMs = Date.now();
       if (meta.duplicate) {
         return {
+          selfEcho: {
+            ...state.selfEcho,
+            lastAckedAt: nowMs,
+          },
           eventsLog: appendLog(
             state.eventsLog,
             { kind: 'ack', summary: 'Duplicate update acknowledged' },
-            Date.now(),
+            nowMs,
           ),
         };
       }
       return {
         selfEcho: {
           ...state.selfEcho,
+          lastAckedAt: nowMs,
           lastPartition: meta.partition ?? state.selfEcho.lastPartition,
           lastOffset: meta.offset ?? state.selfEcho.lastOffset,
         },
@@ -253,7 +262,7 @@ export const usePresenceStore = create<PresenceStoreState>((set, get) => ({
                 ? `p${meta.partition} @ ${meta.offset}`
                 : undefined,
           },
-          Date.now(),
+          nowMs,
         ),
       };
     }),

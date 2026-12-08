@@ -1,0 +1,650 @@
+/* ============================================================================
+ * Signal Login Theme for Keycloak 26 (parent=keycloak.v2, zero .ftl overrides)
+ * Matches DESIGN.md and Phase 3.1 signed-out login card:
+ *   - Always dark (#0A0B0D canvas, #101215 solid card, #FF7A45 accent)
+ *   - Self-hosted Geist + Instrument Serif fonts (OFL licenses in ../fonts/)
+ *   - Zero external requests, zero JavaScript, WCAG AA contrast >= 4.5:1
+ * ============================================================================ */
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('../fonts/geist-latin-ext-wght-normal.woff2') format('woff2-variations');
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Geist';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('../fonts/geist-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Instrument Serif';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('../fonts/instrument-serif-latin-400-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Override both :root and PatternFly's dark-mode class so the Keycloak login
+ * screen stays always dark regardless of OS prefers-color-scheme. */
+:root,
+:root.pf-v5-theme-dark {
+  color-scheme: dark;
+
+  /* Signal tokens (DESIGN.md) */
+  --bg: #0a0b0d;
+  --surface: #101215;
+  --surface-2: #16181c;
+  --border: #23262b;
+  --border-2: #2f333a;
+  --text: #ecedef;
+  --text-muted: #9097a1;
+  --accent: #ff7a45;
+  --accent-ink: #0a0b0d;
+  --accent-rgb: 255 122 69;
+  --ok: #3dd68c;
+  --warn: #f5a524;
+  --bad: #f0524f;
+  --specular: rgb(255 255 255 / 0.14);
+  --rim-shade: rgb(0 0 0 / 0.55);
+
+  --dur-instant: 80ms;
+  --dur-fast: 150ms;
+  --dur-base: 250ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+
+  /* Map PatternFly 5 global variables onto Signal tokens */
+  --pf-v5-global--FontFamily--text: var(--font-sans);
+  --pf-v5-global--FontFamily--heading: var(--font-serif);
+  --pf-v5-global--Color--100: var(--text);
+  --pf-v5-global--Color--200: var(--text-muted);
+  --pf-v5-global--Color--light-100: var(--text);
+  --pf-v5-global--BackgroundColor--100: var(--surface);
+  --pf-v5-global--BackgroundColor--200: var(--surface-2);
+  --pf-v5-global--BackgroundColor--dark-100: var(--bg);
+  --pf-v5-global--BorderColor--100: var(--border);
+  --pf-v5-global--BorderColor--200: var(--border-2);
+  --pf-v5-global--primary-color--100: var(--accent);
+  --pf-v5-global--primary-color--200: #ff8e61;
+  --pf-v5-global--link--Color: var(--accent);
+  --pf-v5-global--link--Color--hover: #ff986e;
+  --pf-v5-global--danger-color--100: var(--bad);
+  --pf-v5-global--warning-color--100: var(--warn);
+  --pf-v5-global--success-color--100: var(--ok);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  background-color: var(--bg) !important;
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* Soft restrained warm accent aura over the dark canvas (zero background image/map) */
+body#keycloak-bg,
+.login-pf body {
+  background-color: var(--bg) !important;
+  background-image:
+    radial-gradient(
+      520px 420px at 50% 42%,
+      rgb(var(--accent-rgb) / 0.13) 0%,
+      rgb(var(--accent-rgb) / 0.04) 40%,
+      transparent 72%
+    ),
+    radial-gradient(680px 520px at 50% 58%, rgb(var(--accent-rgb) / 0.05) 0%, transparent 65%) !important;
+  background-repeat: no-repeat !important;
+  background-attachment: fixed !important;
+}
+
+/* Visible 2 px accent focus ring on every interactive control (DESIGN.md) */
+:focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px !important;
+}
+
+/* Centering shell */
+.pf-v5-c-login {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: transparent !important;
+}
+
+.pf-v5-c-login__container {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0 auto;
+  padding: 0;
+  grid-template-columns: none !important;
+  grid-template-areas: none !important;
+}
+
+/* Signal eyebrow badge rendered purely via CSS on #kc-header-wrapper */
+.pf-v5-c-login__header {
+  padding: 0;
+  margin: 0;
+  text-align: center;
+}
+
+#kc-header-wrapper {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.4;
+  color: var(--text-muted) !important;
+  white-space: normal;
+}
+
+#kc-header-wrapper::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background-color: var(--accent);
+  box-shadow: 0 0 10px rgb(var(--accent-rgb) / 0.6);
+  flex-shrink: 0;
+}
+
+/* Solid Signal card with specular top rim, rim shade, layered depth shadow & subtle noise */
+.pf-v5-c-login__main {
+  position: relative;
+  width: 100%;
+  background: rgb(16 18 21 / 0.96) !important;
+  border: 1px solid color-mix(in srgb, var(--border-2) 78%, var(--border));
+  border-radius: 16px;
+  padding: 32px;
+  color: var(--text);
+  box-shadow:
+    inset 0 1px 0 var(--specular),
+    inset 0 10px 24px -14px color-mix(in srgb, var(--specular) 45%, transparent),
+    inset 0 -1px 0 var(--rim-shade),
+    0 1px 2px var(--rim-shade),
+    0 18px 40px -16px var(--rim-shade),
+    0 32px 72px -24px var(--rim-shade) !important;
+}
+
+/* Faint 3.5% inline SVG noise grain (matches .signal-noise, zero external requests) */
+.pf-v5-c-login__main::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  z-index: 0;
+}
+
+/* Directional 1 px specular highlight along top edge of card */
+.pf-v5-c-login__main::after {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 20px;
+  right: 20px;
+  height: 1px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--specular) 85%, transparent) 28%,
+    color-mix(in srgb, var(--accent) 32%, var(--specular)) 52%,
+    color-mix(in srgb, var(--specular) 60%, transparent) 74%,
+    transparent 100%
+  );
+}
+
+.pf-v5-c-login__main > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Card header & Instrument Serif page title */
+.pf-v5-c-login__main-header {
+  display: block !important;
+  padding: 0 0 22px 0 !important;
+  margin: 0 !important;
+  grid-template-columns: none !important;
+}
+
+#kc-page-title,
+.pf-v5-c-login__main-header .pf-v5-c-title {
+  margin: 0;
+  font-family: var(--font-serif) !important;
+  font-size: clamp(2.1rem, 1.6rem + 1.8vw, 2.75rem) !important;
+  font-weight: 400 !important;
+  line-height: 1.06 !important;
+  letter-spacing: -0.025em !important;
+  color: var(--text) !important;
+  text-wrap: balance;
+}
+
+.pf-v5-c-login__main-body {
+  padding: 0 !important;
+}
+
+.pf-v5-c-login__main-footer {
+  padding: 0 !important;
+}
+
+/* Form layout & labels */
+.pf-v5-c-form {
+  --pf-v5-c-form--GridGap: 18px;
+}
+
+.pf-v5-c-form__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pf-v5-c-form__group:empty {
+  display: none;
+}
+
+.pf-v5-c-form__label,
+.pf-v5-c-form__label-text {
+  font-family: var(--font-sans);
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  color: var(--text) !important;
+  line-height: 1.4;
+}
+
+.pf-v5-c-form__label-required {
+  color: var(--accent) !important;
+}
+
+/* Form inputs — strip PF5's default white background & underline pseudo-elements */
+.pf-v5-c-form-control {
+  --pf-v5-c-form-control--BackgroundColor: var(--surface-2);
+  --pf-v5-c-form-control--Color: var(--text);
+  --pf-v5-c-form-control--BorderWidth: 0;
+  --pf-v5-c-form-control--before--BorderTopColor: transparent;
+  --pf-v5-c-form-control--before--BorderRightColor: transparent;
+  --pf-v5-c-form-control--before--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--before--BorderLeftColor: transparent;
+  --pf-v5-c-form-control--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--hover--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--focus-within--after--BorderBottomColor: transparent;
+  --pf-v5-c-form-control--m-error--after--BorderBottomColor: transparent;
+  background-color: var(--surface-2) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 10px !important;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.pf-v5-c-form-control::before,
+.pf-v5-c-form-control::after {
+  display: none !important;
+  border: none !important;
+}
+
+.pf-v5-c-form-control:hover {
+  border-color: var(--border-2) !important;
+}
+
+.pf-v5-c-form-control:focus-within {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px rgb(var(--accent-rgb) / 0.25);
+}
+
+.pf-v5-c-form-control.pf-m-error,
+.pf-v5-c-form-control[aria-invalid='true'] {
+  border-color: var(--bad) !important;
+}
+
+.pf-v5-c-form-control > input,
+.pf-v5-c-form-control > select,
+.pf-v5-c-form-control > textarea {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 14px !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.pf-v5-c-form-control > input::placeholder {
+  color: var(--text-muted);
+}
+
+/* Override Chrome autofill yellow/white fill to stay dark */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text) !important;
+  -webkit-box-shadow: 0 0 0 1000px var(--surface-2) inset !important;
+  transition: background-color 9999s ease-in-out 0s;
+}
+
+/* Input group (password input + show/hide eye toggle) */
+.pf-v5-c-input-group {
+  display: flex;
+  align-items: stretch;
+  background: transparent !important;
+}
+
+.pf-v5-c-input-group__item.pf-m-fill {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pf-v5-c-input-group .pf-v5-c-input-group__item:first-child .pf-v5-c-form-control {
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  border-right: none !important;
+}
+
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control {
+  min-width: 44px;
+  min-height: 44px;
+  background-color: var(--surface-2) !important;
+  color: var(--text-muted) !important;
+  border: 1px solid var(--border) !important;
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+  border-top-right-radius: 10px !important;
+  border-bottom-right-radius: 10px !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control::after {
+  display: none !important;
+}
+
+.pf-v5-c-input-group .pf-v5-c-button.pf-m-control:hover {
+  color: var(--text) !important;
+  background-color: var(--border) !important;
+}
+
+.pf-v5-c-form-control__icon.pf-m-status {
+  color: var(--bad) !important;
+  padding-right: 10px;
+}
+
+/* Primary Sign In button (#kc-login) */
+.pf-v5-c-form__actions {
+  margin-top: 6px;
+}
+
+.pf-v5-c-button.pf-m-primary,
+#kc-login {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 20px !important;
+  border-radius: 10px !important;
+  border: none !important;
+  background-color: var(--accent) !important;
+  color: var(--accent-ink) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  box-shadow:
+    inset 0 1px 0 var(--specular),
+    0 1px 2px var(--rim-shade),
+    0 0 22px -4px rgb(var(--accent-rgb) / 0.28);
+  transition:
+    filter var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
+}
+
+.pf-v5-c-button.pf-m-primary::after,
+#kc-login::after {
+  display: none !important;
+}
+
+.pf-v5-c-button.pf-m-primary:hover,
+#kc-login:hover {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 var(--specular),
+    0 2px 6px var(--rim-shade),
+    0 0 28px -2px rgb(var(--accent-rgb) / 0.42);
+}
+
+.pf-v5-c-button.pf-m-primary:active,
+#kc-login:active {
+  transform: scale(0.985);
+}
+
+.pf-v5-c-button.pf-m-primary:disabled,
+#kc-login:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Secondary & link buttons (logout confirm, cancel, try another way) */
+.pf-v5-c-button.pf-m-secondary,
+.pf-v5-c-button.pf-m-tertiary {
+  min-height: 44px;
+  padding: 10px 18px !important;
+  border-radius: 10px !important;
+  background-color: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border-2) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  cursor: pointer;
+}
+
+.pf-v5-c-button.pf-m-secondary::after {
+  display: none !important;
+}
+
+.pf-v5-c-button.pf-m-secondary:hover {
+  background-color: var(--border) !important;
+}
+
+/* Inline field error messages (#input-error / helper text) */
+.pf-v5-c-form__helper-text {
+  margin-top: 4px;
+}
+
+.pf-v5-c-helper-text__item-text.pf-m-error,
+.kc-feedback-text {
+  color: #ff8582 !important; /* ~7.6:1 contrast on #101215 */
+  font-size: 13px !important;
+  line-height: 1.4;
+}
+
+/* Banner alerts (invalid credentials, session expired, info, success) */
+.pf-v5-c-alert {
+  border-radius: 12px !important;
+  padding: 12px 14px !important;
+  margin-bottom: 18px !important;
+  background-color: var(--surface-2) !important;
+  border: 1px solid var(--border-2) !important;
+  border-top-width: 1px !important;
+  color: var(--text) !important;
+  box-shadow: none !important;
+}
+
+.pf-v5-c-alert.pf-m-danger {
+  background-color: color-mix(in srgb, var(--bad) 14%, var(--surface-2)) !important;
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border)) !important;
+}
+
+.pf-v5-c-alert.pf-m-danger .pf-v5-c-alert__icon {
+  color: var(--bad) !important;
+}
+
+.pf-v5-c-alert.pf-m-warning {
+  background-color: color-mix(in srgb, var(--warn) 14%, var(--surface-2)) !important;
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border)) !important;
+}
+
+.pf-v5-c-alert.pf-m-warning .pf-v5-c-alert__icon {
+  color: var(--warn) !important;
+}
+
+.pf-v5-c-alert.pf-m-success {
+  background-color: color-mix(in srgb, var(--ok) 14%, var(--surface-2)) !important;
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border)) !important;
+}
+
+.pf-v5-c-alert.pf-m-success .pf-v5-c-alert__icon {
+  color: var(--ok) !important;
+}
+
+.pf-v5-c-alert.pf-m-info .pf-v5-c-alert__icon {
+  color: var(--accent) !important;
+}
+
+.pf-v5-c-alert__title,
+.pf-v5-c-alert__description {
+  color: var(--text) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 1.45 !important;
+}
+
+/* Error, Info & Logout Confirmation page body copy */
+#kc-error-message,
+#kc-info-message,
+#kc-logout-confirm {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+#kc-error-message p.instruction,
+#kc-info-message p.instruction,
+#kc-logout-confirm p.instruction {
+  margin: 0 0 18px 0;
+  color: var(--text-muted);
+}
+
+#kc-error-message a,
+#kc-info-message a,
+#kc-logout-confirm a,
+.pf-v5-c-login__main a {
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+}
+
+#kc-error-message a:hover,
+#kc-info-message a:hover,
+#kc-logout-confirm a:hover,
+.pf-v5-c-login__main a:hover {
+  text-decoration: underline;
+  color: #ff986e;
+}
+
+/* Footer band ("New user? Register" in dev realm / back to login on register page) */
+.pf-v5-c-login__main-footer-band {
+  margin-top: 24px !important;
+  padding: 18px 0 0 0 !important;
+  border-top: 1px solid var(--border);
+  background: transparent !important;
+  text-align: center;
+}
+
+.pf-v5-c-login__main-footer-band-item {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+/* Checkbox styling (if ever rendered on register/terms) */
+.pf-v5-c-check__label {
+  color: var(--text) !important;
+  font-size: 13px;
+}
+
+/* Mobile 390 px ergonomics */
+@media (max-width: 600px) {
+  .pf-v5-c-login {
+    padding: 16px 12px;
+  }
+
+  .pf-v5-c-login__main {
+    padding: 24px 20px;
+  }
+
+  .pf-v5-c-login__main a {
+    min-height: 44px;
+  }
+}
+
+/* Honour prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+
+  .pf-v5-c-button.pf-m-primary:active,
+  #kc-login:active {
+    transform: none;
+  }
+}
