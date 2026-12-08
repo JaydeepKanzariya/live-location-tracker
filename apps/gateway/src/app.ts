@@ -283,7 +283,13 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       const open = await sockets.io.fetchSockets();
       if (drainMs > 0 && open.length > 0) {
         open.forEach((socket, i) => {
-          const timer = setTimeout(() => socket.disconnect(true), (i / open.length) * drainMs);
+          // (i + 1), not i: even the first socket gets a head start after `server:draining` to
+          // reconnect elsewhere. With `i` the first socket was cut off on the very next tick,
+          // so it was told to move and disconnected at the same moment.
+          const timer = setTimeout(
+            () => socket.disconnect(true),
+            ((i + 1) / open.length) * drainMs,
+          );
           timer.unref();
         });
         await new Promise((resolve) => setTimeout(resolve, drainMs));
