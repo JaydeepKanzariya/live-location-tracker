@@ -285,7 +285,7 @@ export default function HistoryPlaybackBar({
           </div>
 
           <div
-            className="font-mono-tabular -mt-1 flex items-center justify-between text-[10px]"
+            className="font-mono-tabular mt-1 flex items-center justify-between text-[10px]"
             style={{ color: 'var(--text-muted)' }}
           >
             <span>{startTimeText}</span>
@@ -297,7 +297,7 @@ export default function HistoryPlaybackBar({
           type="button"
           onClick={cycleSpeed}
           data-testid="playback-speed"
-          aria-label={`Playback speed ${speed}x. Click to change speed.`}
+          aria-label={`Playback speed ${speed}×`}
           className={`signal-pressable font-mono-tabular flex shrink-0 cursor-pointer items-center justify-center rounded-[10px] px-2 text-[12px] font-semibold ${speedSizeClass}`}
           style={{
             backgroundColor: 'var(--surface-2)',
