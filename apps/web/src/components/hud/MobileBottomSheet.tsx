@@ -52,8 +52,9 @@ export default function MobileBottomSheet(props: MobileBottomSheetProps) {
               </Drawer.Title>
               <button
                 type="button"
+                data-testid="mobile-sheet-snap-toggle"
                 onClick={() => setSnap((cur) => (cur === '96px' ? 0.5 : '96px'))}
-                className="signal-pressable font-mono-tabular flex min-h-[36px] items-center rounded-full px-3 text-[12px] font-medium"
+                className="signal-pressable font-mono-tabular flex min-h-[44px] items-center rounded-full px-3.5 text-[12px] font-medium"
                 style={{
                   backgroundColor: 'var(--surface-2)',
                   border: '1px solid var(--border)',

@@ -243,7 +243,9 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
             <button
               type="button"
               data-testid="user-menu-button"
-              className="signal-pressable flex h-8 items-center gap-2 rounded-full pr-2 pl-1 text-left"
+              className={`signal-pressable flex items-center justify-center gap-2 rounded-full text-left ${
+                isPhone ? 'h-11 w-11 p-0' : 'h-8 pr-2 pl-1'
+              }`}
               style={{
                 backgroundColor: 'var(--surface-2)',
                 border: '1px solid var(--border)',

@@ -280,6 +280,7 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
 
   const sharedPanelProps = {
     user,
+    isPhone,
     permission: geo.permission,
     showPromptExplainer: geo.showPromptExplainer,
     onConfirmPrompt: geo.confirmPromptAndStart,

@@ -36,6 +36,7 @@ import { useUiStore } from '../../store/useUiStore.js';
 
 export interface PresencePanelContentProps {
   user: SessionUser;
+  isPhone?: boolean;
   permission: GeoPermissionState;
   showPromptExplainer: boolean;
   onConfirmPrompt: () => void;
@@ -59,6 +60,7 @@ export interface PresencePanelContentProps {
 
 export function PresencePanelContent({
   user,
+  isPhone = false,
   permission,
   showPromptExplainer,
   onConfirmPrompt,
@@ -425,7 +427,9 @@ export function PresencePanelContent({
                 type="button"
                 aria-label="Copy your coordinates"
                 onClick={() => copyText(selfCoords, 'Coordinates copied')}
-                className="signal-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium"
+                className={`signal-pressable flex items-center gap-1 rounded-[8px] px-2.5 text-[11px] font-medium ${
+                  isPhone ? 'min-h-[44px]' : 'h-7'
+                }`}
                 style={{
                   backgroundColor: 'var(--surface)',
                   border: '1px solid var(--border)',
@@ -600,7 +604,9 @@ export function PresencePanelContent({
                         type="button"
                         aria-label={`Copy coordinates for ${entry.displayName}`}
                         onClick={() => copyText(coords, 'Coordinates copied')}
-                        className="signal-pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
+                        className={`signal-pressable flex shrink-0 items-center justify-center rounded-[8px] ${
+                          isPhone ? 'h-11 w-11' : 'h-8 w-8'
+                        }`}
                         style={{
                           backgroundColor: 'var(--surface-2)',
                           border: '1px solid var(--border)',
@@ -613,7 +619,9 @@ export function PresencePanelContent({
                         type="button"
                         aria-label={`Fly to ${entry.displayName}`}
                         onClick={() => onFlyToPeer(entry.userId, entry.lat, entry.lng)}
-                        className="signal-pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
+                        className={`signal-pressable flex shrink-0 items-center justify-center rounded-[8px] ${
+                          isPhone ? 'h-11 w-11' : 'h-8 w-8'
+                        }`}
                         style={{
                           backgroundColor: 'var(--surface-2)',
                           border: '1px solid var(--border)',
