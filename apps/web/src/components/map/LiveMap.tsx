@@ -41,7 +41,7 @@ export function LiveMap({
 }: LiveMapProps) {
   return (
     <div
-      className={`fixed inset-0 z-0 isolate h-[100dvh] w-screen ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
+      className={`fixed inset-0 z-0 isolate h-[100dvh] w-screen signal-preview-fade ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
       data-testid="live-map-container"
     >
       <MapContainer
@@ -51,7 +51,7 @@ export function LiveMap({
         className="h-full w-full"
         attributionControl={true}
       >
-        <BasemapLayers theme={theme} />
+        <BasemapLayers theme={theme} separateLabelPane={true} />
         <CameraBridge cameraRef={cameraRef} />
         <MarkerLayer user={user} cameraRef={cameraRef} />
         <HistoryTrailLayer
