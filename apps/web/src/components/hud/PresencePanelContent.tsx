@@ -88,6 +88,8 @@ export function PresencePanelContent({
   const selectedUserId = useUiStore((s) => s.selectedUserId);
   const eventLogOpen = useUiStore((s) => s.eventLogOpen);
   const setEventLogOpen = useUiStore((s) => s.setEventLogOpen);
+  const permissionCardDismissed = useUiStore((s) => s.permissionCardDismissed);
+  const setPermissionCardDismissed = useUiStore((s) => s.setPermissionCardDismissed);
   const [confirmErase, setConfirmErase] = useState(false);
 
   // Tick every second so freshness labels ("2s ago") stay live
@@ -189,61 +191,107 @@ export function PresencePanelContent({
         </section>
       )}
 
-      {/* Permission denied inline recovery card (peers remain visible read-only) */}
-      {permission === 'denied' && (
-        <section
-          role="alert"
-          data-testid="permission-denied-card"
-          className="rounded-[12px] p-3.5"
-          style={{
-            backgroundColor: 'color-mix(in srgb, var(--warn) 12%, var(--surface-2))',
-            border: '1px solid color-mix(in srgb, var(--warn) 40%, var(--border))',
-          }}
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle
-              size={18}
-              strokeWidth={1.5}
-              className="mt-0.5 shrink-0"
+      {/* Permission denied inline recovery card — collapsible so it never covers the map permanently */}
+      {permission === 'denied' &&
+        (permissionCardDismissed ? (
+          <button
+            type="button"
+            data-testid="expand-permission-denied"
+            onClick={() => setPermissionCardDismissed(false)}
+            className="signal-pressable flex w-full cursor-pointer items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-left"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--warn) 12%, var(--surface-2))',
+              border: '1px solid color-mix(in srgb, var(--warn) 40%, var(--border))',
+              color: 'var(--text)',
+            }}
+          >
+            <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
+              <AlertTriangle
+                size={15}
+                strokeWidth={1.5}
+                className="shrink-0"
+                style={{ color: 'var(--warn)' }}
+                aria-hidden="true"
+              />
+              <span className="truncate">Location access is blocked</span>
+            </span>
+            <span
+              className="shrink-0 text-[11px] font-medium"
               style={{ color: 'var(--warn)' }}
-              aria-hidden="true"
-            />
-            <div className="min-w-0 flex-1">
-              <p className="m-0 text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
-                Location access is blocked
-              </p>
-              <p className="mt-1 mb-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                You can still watch other live users in read-only mode. To broadcast your own
-                position:
-              </p>
-              <ol
-                className="mt-2 mb-0 list-decimal pl-4 text-[12px] leading-relaxed"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <li>Click the site settings icon beside the address bar.</li>
-                <li>Change Location permission to Allow (Chrome / Edge / Safari / Firefox).</li>
-                <li>Reload the page or toggle Share live location again.</li>
-              </ol>
-              {simulatorEnabled && (
-                <button
-                  type="button"
-                  data-testid="denied-use-simulator"
-                  onClick={onUseSimulator}
-                  className="signal-pressable mt-3 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    border: '1px solid var(--border-2)',
-                    color: 'var(--text)',
-                  }}
+            >
+              Show help
+            </span>
+          </button>
+        ) : (
+          <section
+            role="alert"
+            data-testid="permission-denied-card"
+            className="rounded-[12px] p-3.5"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--warn) 12%, var(--surface-2))',
+              border: '1px solid color-mix(in srgb, var(--warn) 40%, var(--border))',
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle
+                size={18}
+                strokeWidth={1.5}
+                className="mt-0.5 shrink-0"
+                style={{ color: 'var(--warn)' }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="m-0 text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                    Location access is blocked
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="collapse-permission-denied"
+                    aria-label="Collapse location permission help"
+                    onClick={() => setPermissionCardDismissed(true)}
+                    className="signal-pressable shrink-0 cursor-pointer rounded-[8px] px-2 py-0.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    Hide
+                  </button>
+                </div>
+                <p className="mt-1 mb-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  You can still watch other live users in read-only mode. To broadcast your own
+                  position:
+                </p>
+                <ol
+                  className="mt-2 mb-0 list-decimal pl-4 text-[12px] leading-relaxed"
+                  style={{ color: 'var(--text-muted)' }}
                 >
-                  <Route size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Use simulator</span>
-                </button>
-              )}
+                  <li>Click the site settings icon beside the address bar.</li>
+                  <li>Change Location permission to Allow (Chrome / Edge / Safari / Firefox).</li>
+                  <li>Reload the page or toggle Share live location again.</li>
+                </ol>
+                {simulatorEnabled && (
+                  <button
+                    type="button"
+                    data-testid="denied-use-simulator"
+                    onClick={onUseSimulator}
+                    className="signal-pressable mt-3 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      border: '1px solid var(--border-2)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <Route size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <span>Use simulator</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        </section>
-      )}
+          </section>
+        ))}
 
       {/* Position unavailable / timeout inline warning */}
       {(permission === 'unavailable' || permission === 'timeout') && (
