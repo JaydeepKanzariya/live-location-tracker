@@ -247,7 +247,7 @@ export function PresencePanelContent({
                   <button
                     type="button"
                     data-testid="collapse-permission-denied"
-                    aria-label="Collapse location permission help"
+                    aria-label="Hide location permission help"
                     onClick={() => setPermissionCardDismissed(true)}
                     className="signal-pressable shrink-0 cursor-pointer rounded-[8px] px-2 py-0.5 text-[11px] font-medium"
                     style={{
