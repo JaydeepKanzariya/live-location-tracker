@@ -217,10 +217,7 @@ export function PresencePanelContent({
               />
               <span className="truncate">Location access is blocked</span>
             </span>
-            <span
-              className="shrink-0 text-[11px] font-medium"
-              style={{ color: 'var(--warn)' }}
-            >
+            <span className="shrink-0 text-[11px] font-medium" style={{ color: 'var(--warn)' }}>
               Show help
             </span>
           </button>
