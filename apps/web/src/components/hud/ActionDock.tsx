@@ -17,8 +17,16 @@ export interface ActionDockProps {
 
 const HUD_SPRING = { type: 'spring' as const, stiffness: 380, damping: 30 };
 
+function commandPaletteShortcutHint(): string {
+  if (typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform ?? '')) {
+    return '⌘K';
+  }
+  return 'Ctrl K';
+}
+
 interface DockButtonProps {
   label: string;
+  shortcut?: string;
   active?: boolean;
   disabled?: boolean;
   testId: string;
@@ -29,6 +37,7 @@ interface DockButtonProps {
 
 function DockButton({
   label,
+  shortcut,
   active,
   disabled,
   testId,
@@ -42,7 +51,7 @@ function DockButton({
         <button
           type="button"
           data-testid={testId}
-          aria-label={label}
+          aria-label={shortcut ? `${label} (${shortcut})` : label}
           aria-pressed={active}
           disabled={disabled}
           onClick={onClick}
@@ -62,9 +71,21 @@ function DockButton({
         <Tooltip.Content
           side="left"
           sideOffset={10}
-          className="signal-solid z-[700] rounded-[10px] px-2.5 py-1.5 text-[12px]"
+          className="signal-solid z-[700] flex items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-[12px]"
         >
-          {label}
+          <span>{label}</span>
+          {shortcut && (
+            <kbd
+              className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px]"
+              style={{
+                backgroundColor: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              {shortcut}
+            </kbd>
+          )}
         </Tooltip.Content>
       </Tooltip.Portal>
     </Tooltip.Root>
@@ -180,7 +201,8 @@ export function ActionDock({
           )}
 
           <DockButton
-            label="Open command palette (⌘K)"
+            label="Command palette"
+            shortcut={commandPaletteShortcutHint()}
             testId="dock-command-palette"
             isPhone={isPhone}
             onClick={() => setCommandPaletteOpen(true)}

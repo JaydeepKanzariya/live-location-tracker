@@ -324,7 +324,10 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
                     color: 'var(--text-muted)',
                   }}
                 >
-                  ⌘K
+                  {typeof navigator !== 'undefined' &&
+                  /mac|iphone|ipad/i.test(navigator.platform ?? '')
+                    ? '⌘K'
+                    : 'Ctrl K'}
                 </kbd>
               </DropdownMenu.Item>
 
