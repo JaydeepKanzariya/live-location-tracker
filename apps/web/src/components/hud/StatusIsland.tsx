@@ -4,6 +4,7 @@ import * as Switch from '@radix-ui/react-switch';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { AlertTriangle, CheckCircle2, Command, LogOut, Radio } from 'lucide-react';
 import { motion } from 'motion/react';
+import { useEffect, useRef, useState } from 'react';
 import { formatAccuracy, formatSpeedKmh, initialsFromName, shortUserId } from '../../lib/geo.js';
 import { usePresenceStore } from '../../store/usePresenceStore.js';
 import { useUiStore } from '../../store/useUiStore.js';
@@ -23,6 +24,22 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
   const selfLocal = usePresenceStore((s) => s.selfLocal);
   const selfEcho = usePresenceStore((s) => s.selfEcho);
   const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen);
+
+  // Brief Kafka echo heartbeat pulse whenever a new own confirmed event arrives
+  const lastPulseIdRef = useRef<string | null>(null);
+  const [echoPulseKey, setEchoPulseKey] = useState(0);
+  useEffect(() => {
+    if (
+      selfEcho.status === 'confirmed' &&
+      selfEcho.lastConfirmedEventId &&
+      selfEcho.lastConfirmedEventId !== lastPulseIdRef.current
+    ) {
+      lastPulseIdRef.current = selfEcho.lastConfirmedEventId;
+      setEchoPulseKey((k) => k + 1);
+    }
+  }, [selfEcho.status, selfEcho.lastConfirmedEventId]);
+
+  const isDisconnected = connectionState === 'reconnecting' || connectionState === 'offline';
 
   const connectionMeta = (() => {
     switch (connectionState) {
@@ -87,27 +104,37 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
             <Tooltip.Root>
               <Tooltip.Trigger asChild>
                 <div
+                  key={echoPulseKey > 0 && !isDisconnected ? `echo-${echoPulseKey}` : 'echo-idle'}
                   data-testid="echo-status-pill"
-                  className="font-mono-tabular flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap"
+                  className={`font-mono-tabular flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
+                    echoPulseKey > 0 && selfEcho.status === 'confirmed' && !isDisconnected
+                      ? 'signal-echo-pulse'
+                      : ''
+                  }`}
                   style={{
                     backgroundColor:
-                      selfEcho.status === 'unconfirmed'
+                      selfEcho.status === 'unconfirmed' || isDisconnected
                         ? 'color-mix(in srgb, var(--warn) 18%, var(--surface-2))'
                         : 'var(--surface-2)',
                     border: `1px solid ${
-                      selfEcho.status === 'unconfirmed'
+                      selfEcho.status === 'unconfirmed' || isDisconnected
                         ? 'color-mix(in srgb, var(--warn) 45%, var(--border))'
                         : 'var(--border)'
                     }`,
                     color:
-                      selfEcho.status === 'unconfirmed'
+                      selfEcho.status === 'unconfirmed' || isDisconnected
                         ? 'var(--warn)'
                         : selfEcho.status === 'confirmed'
                           ? 'var(--ok)'
                           : 'var(--text-muted)',
                   }}
                 >
-                  {selfEcho.status === 'unconfirmed' ? (
+                  {isDisconnected ? (
+                    <>
+                      <Radio size={12} strokeWidth={1.5} aria-hidden="true" />
+                      <span>Paused · offline</span>
+                    </>
+                  ) : selfEcho.status === 'unconfirmed' ? (
                     <>
                       <AlertTriangle size={12} strokeWidth={1.5} aria-hidden="true" />
                       <span>Not confirmed</span>

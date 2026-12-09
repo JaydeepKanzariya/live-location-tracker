@@ -745,6 +745,23 @@ body,
   animation: signal-dot-breathe 2s ease-in-out infinite;
 }
 
+/* Brief Kafka echo confirmation pulse on the latency pill (static under reduced motion) */
+@keyframes signal-echo-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.signal-echo-pulse {
+  animation: signal-echo-pulse 650ms var(--ease-out) 1;
+}
+
 @keyframes signal-enter-up {
   from {
     opacity: 0;
@@ -919,7 +936,8 @@ body,
 
   .signal-radar-ring,
   .signal-dot-breathe,
-  .signal-shimmer {
+  .signal-shimmer,
+  .signal-echo-pulse {
     animation: none !important;
   }
 
