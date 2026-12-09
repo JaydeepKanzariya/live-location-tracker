@@ -16,6 +16,7 @@ import { getPrefersReducedMotion, useIsPhoneViewport } from '../hooks/usePrefers
 import { useSocketBridge } from '../hooks/useSocketBridge.js';
 import { FollowCameraController } from '../lib/follow-camera.js';
 import { buildPlaybackTimeline } from '../lib/history-playback.js';
+import type { PalettePeerCandidate } from '../lib/palette-commands.js';
 import { usePlaybackStore } from '../store/usePlaybackStore.js';
 import { usePresenceStore } from '../store/usePresenceStore.js';
 import { useUiStore } from '../store/useUiStore.js';
@@ -181,10 +182,31 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
 
   const handleRecenter = useCallback(() => {
     const selfLocal = usePresenceStore.getState().selfLocal;
-    if (!selfLocal) return;
+    if (!selfLocal) {
+      toast.info('Start sharing your location to follow your position.');
+      return;
+    }
     setSelectedUserId(null);
     cameraRef.current?.recenterOnSelf(selfLocal.lat, selfLocal.lng, 16);
   }, [setSelectedUserId]);
+
+  const handleShowIdlePeers = useCallback(
+    (idlePeers: PalettePeerCandidate[]) => {
+      setPanelExpanded(true);
+      if (idlePeers.length === 0) {
+        toast.info('No idle users on the map right now.');
+        return;
+      }
+      const first = idlePeers[0]!;
+      handleFlyToPeer(first.userId, first.lat, first.lng);
+      toast.info(
+        idlePeers.length === 1
+          ? `${first.displayName} is idle`
+          : `${idlePeers.length} idle users — centered on ${first.displayName}`,
+      );
+    },
+    [handleFlyToPeer, setPanelExpanded],
+  );
 
   const handleToggleHistory = useCallback(() => {
     const next = !useUiStore.getState().historyVisible;
@@ -306,84 +328,85 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
     <MotionConfig reducedMotion="user">
       <div data-tab-hidden={tabHidden ? 'true' : undefined}>
         <Tooltip.Provider delayDuration={300}>
-        <ErrorBoundary name="live map">
-          <LiveMap
-            theme={theme}
-            user={user}
-            cameraRef={cameraRef as React.RefObject<FollowCameraController>}
-            historyVisible={historyVisible}
-            historyData={historyQuery.data}
-            playbackTimeline={playbackTimeline}
-            playbackOpen={playbackOpen}
-          />
-        </ErrorBoundary>
-
-        <ErrorBoundary name="status island">
-          <StatusIsland
-            user={user}
-            acquiringGps={geo.acquiringGps}
-            isPhone={isPhone}
-            onToggleSharing={geo.toggleSharing}
-          />
-        </ErrorBoundary>
-
-        <ErrorBoundary name="presence panel">
-          {isPhone ? (
-            <Suspense fallback={null}>
-              <MobileBottomSheet {...sharedPanelProps} />
-            </Suspense>
-          ) : (
-            <AvatarStackPanel {...sharedPanelProps} />
-          )}
-        </ErrorBoundary>
-
-        <ErrorBoundary name="map controls">
-          <ActionDock
-            isPhone={isPhone}
-            simulatorEnabled={SIMULATOR_ENABLED}
-            onRecenter={handleRecenter}
-            onToggleSimulator={geo.toggleSimulator}
-            onToggleTheme={handleToggleTheme}
-            onToggleHistory={handleToggleHistory}
-            playbackSlot={!isPhone ? playbackBarElement : null}
-          />
-        </ErrorBoundary>
-
-        {commandPaletteOpen && (
-          <Suspense fallback={null}>
-            <CommandPalette
+          <ErrorBoundary name="live map">
+            <LiveMap
+              theme={theme}
               user={user}
-              open={commandPaletteOpen}
-              onOpenChange={setCommandPaletteOpen}
-              simulatorEnabled={SIMULATOR_ENABLED}
-              onFlyToPeer={handleFlyToPeer}
-              onRecenter={handleRecenter}
-              onToggleSharing={geo.toggleSharing}
-              onToggleHistory={handleToggleHistory}
-              onPlayHistory={handlePlayHistoryCommand}
-              onToggleTheme={handleToggleTheme}
-              onToggleSimulator={geo.toggleSimulator}
+              cameraRef={cameraRef as React.RefObject<FollowCameraController>}
+              historyVisible={historyVisible}
+              historyData={historyQuery.data}
+              playbackTimeline={playbackTimeline}
+              playbackOpen={playbackOpen}
             />
-          </Suspense>
-        )}
+          </ErrorBoundary>
 
-        <SessionExpiredModal open={sessionExpired} />
+          <ErrorBoundary name="status island">
+            <StatusIsland
+              user={user}
+              acquiringGps={geo.acquiringGps}
+              isPhone={isPhone}
+              onToggleSharing={geo.toggleSharing}
+            />
+          </ErrorBoundary>
 
-        <Toaster
-          position="bottom-center"
-          theme={theme}
-          toastOptions={{
-            className: 'signal-solid',
-            style: {
-              background: 'var(--solid-bg)',
-              color: 'var(--text)',
-              border: '1px solid var(--border)',
-              borderRadius: '12px',
-              fontFamily: 'var(--font-sans)',
-              fontSize: '13px',
-            },
-          }}
-        />
+          <ErrorBoundary name="presence panel">
+            {isPhone ? (
+              <Suspense fallback={null}>
+                <MobileBottomSheet {...sharedPanelProps} />
+              </Suspense>
+            ) : (
+              <AvatarStackPanel {...sharedPanelProps} />
+            )}
+          </ErrorBoundary>
+
+          <ErrorBoundary name="map controls">
+            <ActionDock
+              isPhone={isPhone}
+              simulatorEnabled={SIMULATOR_ENABLED}
+              onRecenter={handleRecenter}
+              onToggleSimulator={geo.toggleSimulator}
+              onToggleTheme={handleToggleTheme}
+              onToggleHistory={handleToggleHistory}
+              playbackSlot={!isPhone ? playbackBarElement : null}
+            />
+          </ErrorBoundary>
+
+          {commandPaletteOpen && (
+            <Suspense fallback={null}>
+              <CommandPalette
+                user={user}
+                open={commandPaletteOpen}
+                onOpenChange={setCommandPaletteOpen}
+                simulatorEnabled={SIMULATOR_ENABLED}
+                onFlyToPeer={handleFlyToPeer}
+                onShowIdlePeers={handleShowIdlePeers}
+                onRecenter={handleRecenter}
+                onToggleSharing={geo.toggleSharing}
+                onToggleHistory={handleToggleHistory}
+                onPlayHistory={handlePlayHistoryCommand}
+                onToggleTheme={handleToggleTheme}
+                onToggleSimulator={geo.toggleSimulator}
+              />
+            </Suspense>
+          )}
+
+          <SessionExpiredModal open={sessionExpired} />
+
+          <Toaster
+            position="bottom-center"
+            theme={theme}
+            toastOptions={{
+              className: 'signal-solid',
+              style: {
+                background: 'var(--solid-bg)',
+                color: 'var(--text)',
+                border: '1px solid var(--border)',
+                borderRadius: '12px',
+                fontFamily: 'var(--font-sans)',
+                fontSize: '13px',
+              },
+            }}
+          />
         </Tooltip.Provider>
       </div>
     </MotionConfig>
