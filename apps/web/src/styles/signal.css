@@ -456,11 +456,15 @@ body,
     animation: signal-login-pipe-packet-2 3.6s linear infinite;
   }
 
-  /* Pause continuous login animations while the browser tab is hidden */
+  /* Pause continuous animations (login & live map) while the browser tab is hidden */
   [data-tab-hidden='true'] .signal-login-cta,
   [data-tab-hidden='true'] .signal-login-cta::after,
   [data-tab-hidden='true'] .signal-login-pipe-node::after,
-  [data-tab-hidden='true'] .signal-login-pipe-packet {
+  [data-tab-hidden='true'] .signal-login-pipe-packet,
+  [data-tab-hidden='true'] .signal-dot-breathe,
+  [data-tab-hidden='true'] .signal-radar-ring,
+  [data-tab-hidden='true'] .signal-shimmer,
+  [data-tab-hidden='true'] .signal-echo-pulse {
     animation-play-state: paused !important;
   }
 }

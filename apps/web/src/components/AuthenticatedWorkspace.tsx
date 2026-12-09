@@ -49,6 +49,9 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
   const playbackStatus = usePlaybackStore((s) => s.status);
 
   const [historyWindow, setHistoryWindow] = useState<HistoryWindowSpec>('30m');
+  const [tabHidden, setTabHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
   const playbackDismissedRef = useRef(false);
   const wasFollowingBeforePlaybackRef = useRef(false);
   const pendingPlayFromCommandRef = useRef(false);
@@ -141,9 +144,11 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
     }
   }, [playbackStatus]);
 
-  // Pause playback when the tab becomes hidden and reset on sign-out / unmount.
+  // Pause playback & continuous live-map CSS animations when the tab becomes hidden,
+  // and reset playback on sign-out / unmount.
   useEffect(() => {
     const onVisibility = () => {
+      setTabHidden(document.hidden);
       if (document.hidden) {
         usePlaybackStore.getState().pause();
       }
@@ -298,7 +303,8 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
 
   return (
     <MotionConfig reducedMotion="user">
-      <Tooltip.Provider delayDuration={300}>
+      <div data-tab-hidden={tabHidden ? 'true' : undefined}>
+        <Tooltip.Provider delayDuration={300}>
         <ErrorBoundary name="live map">
           <LiveMap
             theme={theme}
@@ -377,7 +383,8 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
             },
           }}
         />
-      </Tooltip.Provider>
+        </Tooltip.Provider>
+      </div>
     </MotionConfig>
   );
 }
