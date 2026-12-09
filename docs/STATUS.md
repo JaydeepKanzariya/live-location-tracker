@@ -7,9 +7,49 @@
 - **Phase 2.1 (Hardening): DONE 2026-12-02.** Merged to `main` via PR #3 (commit `b7705f0`).
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 - **Phase 3.1 (Login page polish): DONE 2026-12-08.** Merged to `main` via PR #6 (merge commit `4365eae`); CI green on `main`.
-- **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): IN PROGRESS (PR 1 ready, PR 2 pending PR 1 merge).** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (`phase-3.2/ui-polish`): Part A (background-tab heartbeat Web Worker + `visibilitychange`/`pageshow` catch-up, Known limit #20) and Part B (`signal` Keycloak login theme, zero `.ftl` overrides) built and verified. PR 2 (`phase-3.2b/playback-hud`, Parts C + D) starts after PR 1 merges.
-- **Phase 4 (Production-grade): NOT STARTED.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24; starts after Phase 3.2 merges.
+- **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): PR 1 MERGED (`d483a0c`), PR 2 READY (`phase-3.2b/playback-hud`).** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (Parts A + B) merged via PR #12 on `main`; PR 2 (Part C history playback scrubber + Part D 8 approved HUD/live-map polish items) built and verified.
+- **Phase 4 (Production-grade): NOT STARTED.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24; starts after Phase 3.2 PR 2 merges.
 - Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
+
+---
+
+## Phase 3.2 — PR 2: History Playback Scrubber & Whole-App HUD Polish (`phase-3.2b/playback-hud`)
+
+### What was built
+1. **Design spec first (`DESIGN.md`, `docs/plan/08-frontend.md` §12):**
+   - Documented the solid docked history playback bar (never a fourth glass surface), per-theme glass specular rim tokens (`--specular`, `--rim-shade`), 2.5D marker inner depth, un-dimmed `LiveMap` Esri Reference label pane, `--bad-ink` token, and live-map hidden-tab animation pause before implementing code.
+2. **Part C — History playback scrubber (`[F10][C-playback]`):**
+   - **Pure timeline & idle-gap compression (`apps/web/src/lib/history-playback.ts`, `history-playback.test.ts`):** builds an in-memory playback timeline from the existing `GET /api/locations/history` GeoJSON `LineString` + `properties.timestamps` (zero backend or contract change; never cached in `localStorage`; never logs coordinates). Idle gaps `> 2 min` (`120,000 ms`) compress to `2 s` at `1×` (scaled by speed) and are surfaced honestly as hatched markers on the slider track plus an inline idle-gap indicator.
+   - **Playback state machine (`apps/web/src/store/usePlaybackStore.ts`, `usePlaybackStore.test.ts`):** manages `idle | playing | paused | ended`, speeds `1× / 4× / 16× / 64×`, explicit `seekNonce` resync, and full cleanup. Never autoplays on open.
+   - **Imperative Leaflet playhead & split trail (`apps/web/src/components/map/HistoryTrailLayer.tsx`):** draws the travelled portion solid (`var(--accent)`) and remaining portion dimmed dashed (`opacity: 0.32`), moving an imperative playhead marker via `requestAnimationFrame` (zero per-frame React state). Under `prefers-reduced-motion`, scrub snaps immediately and Play advances in discrete point-by-point steps.
+   - **Lazy solid playback bar (`apps/web/src/components/hud/HistoryPlaybackBar.tsx`, `2.41 kB` gzip):** docked above `ActionDock`, right-aligned on desktop (verified zero overlap with `ActionDock`, `Re-center` pill, and Leaflet attribution) and embedded inside `MobileBottomSheet` on phones (`>= 44 px` touch targets). Full slider (`role="slider"`, `aria-valuetext`, Space/Left/Right/Home/End), `30m / 2h / 7d` window selector, `"Showing the most recent 1,000 points"` cap notice when `count === 1000`, `"Play history"` action in `CommandPalette`, follow-me camera suspend/restore, pause on `document.hidden`, and cleanup on toggle-off / `DELETE /api/locations/history` / sign-out.
+3. **Part D — Whole-app HUD & live-map polish (8 approved items):**
+   - **1. Legible dark-map labels & tile fade (`LiveMap.tsx`, `PreviewMap.tsx`):** moved `LiveMap`'s Esri Reference label layer into the shared un-dimmed `signal-labels` Leaflet `Pane` (`z-index: 250`, `pointer-events: none`) with smooth tile fade-in.
+   - **2. Glass specular rim (`signal.css`):** added per-theme `--specular` top rim and `--rim-shade` inner edge to `.signal-glass` across the three glass islands (Status Island, Avatar Stack, Action Dock + Re-center pill), zero hard-coded white/black.
+   - **3. 2.5D marker depth (`signal.css`):** added subtle offset ground shadow and top highlight strictly on inner `.signal-marker-self`, `.signal-marker-peer`, and `.signal-cluster-bubble` elements (never touching `.leaflet-marker-icon` or `.signal-marker-wrapper` transforms).
+   - **4. Kafka echo heartbeat pulse (`StatusIsland.tsx`, `signal.css`):** brief pulse on `echo-status-pill` each time `lastConfirmedEventId` advances (static under reduced motion) and honest `"Paused · offline"` state while reconnecting/offline.
+   - **5. Collapsible permission-denied card (`PresencePanelContent.tsx`):** wired `permissionCardDismissed` so the recovery card collapses to a single-line `"Location access is blocked · Show help"` chip and re-expands on demand.
+   - **6. Four standalone hygiene fixes (one commit each):** (a) layered `:focus-visible` in `@layer base` so `SessionExpiredModal` and `MobileBottomSheet` shells honor `outline-none` without losing focus rings on interactive controls; (b) paused continuous live-map CSS animations via `data-tab-hidden="true"` when `document.hidden`; (c) raised phone HUD touch targets (`MobileBottomSheet` snap toggle, `StatusIsland` avatar button, peer row action buttons) to `>= 44 px`; (d) replaced hard-coded `#ffffff` on Confirm erase with `--bad-ink` and gated `bob / bob` in `"Copy login hint"` behind `import.meta.env.DEV`.
+   - **7. Existing shortcut hints (`ActionDock.tsx`, `StatusIsland.tsx`):** platform-aware `Ctrl K` / `⌘K` `<kbd>` badge on the existing Command Palette shortcut only (no new global single-key shortcuts).
+   - **8. Local command palette parser (`apps/web/src/lib/palette-commands.ts`, `palette-commands.test.ts`, `CommandPalette.tsx`):** client-only keyword + fuzzy matching for `"fly to <name>"`, `"show idle"`, `"follow me"`, `"toggle history"`, and `"play history"` (zero network/AI calls).
+
+### Files that matter most (Phase 3.2 PR 2)
+- **Part C:** `apps/web/src/lib/history-playback.ts`, `apps/web/src/lib/history-playback.test.ts`, `apps/web/src/store/usePlaybackStore.ts`, `apps/web/src/store/usePlaybackStore.test.ts`, `apps/web/src/components/hud/HistoryPlaybackBar.tsx`, `apps/web/src/components/map/HistoryTrailLayer.tsx`, `apps/web/src/api/history.ts`
+- **Part D:** `apps/web/src/lib/palette-commands.ts`, `apps/web/src/lib/palette-commands.test.ts`, `apps/web/src/components/map/LiveMap.tsx`, `apps/web/src/components/map/PreviewMap.tsx`, `apps/web/src/components/AuthenticatedWorkspace.tsx`, `apps/web/src/components/hud/StatusIsland.tsx`, `apps/web/src/components/hud/ActionDock.tsx`, `apps/web/src/components/hud/PresencePanelContent.tsx`, `apps/web/src/components/hud/MobileBottomSheet.tsx`, `apps/web/src/components/hud/CommandPalette.tsx`, `apps/web/src/components/auth/SessionExpiredModal.tsx`, `apps/web/src/styles/signal.css`
+- **Docs & screenshots:** `DESIGN.md`, `docs/plan/08-frontend.md`, `docs/screenshots/phase-3.2/*`
+
+### Verified locally on 2026-12-09 (PR 2 — Parts C + D)
+- `npm run v1:format:check`: **clean** (`All matched files use Prettier code style!`).
+- `npm run v1:lint`: **0 errors, 0 warnings**.
+- `npm run v1:typecheck`: **13/13** tasks passed.
+- `npm run v1:build`: **9/9** packages built cleanly; `@llt/web` initial JS gzip = **162.87 kB** (`index` `113.65 kB` + `leaflet` `49.22 kB`, **+0.00 kB** over PR 1; budget `200 KB`); new lazy chunk `HistoryPlaybackBar-*.js` = **2.41 kB** gzip (`6.68 kB` raw); `CommandPalette-*.js` = **7.32 kB** gzip; `AuthenticatedWorkspace-*.js` = **69.20 kB** gzip; CSS = **15.37 kB** gzip.
+- `npm run v1:test`: **243/243** unit tests passed (`@llt/web` **38/38** across 11 files, incl. 5 new `[F10][C-playback]` tests and 3 new `palette-commands` tests).
+- `npm test` (v0 prototype): **14/14** passed.
+- `npm run test:e2e -- --repeat-each=3`: **24/24** passed (`8.9m`, 0 flakes, retries 0), including `[F10][C-playback]` (TimescaleDB history seeding, zero-overlap desktop playback bar above `ActionDock`, play/slider/playhead advancement, cleanup on toggle-off, and axe check).
+- **Axe & layout audit:** **0 serious/critical** across `live-map-dark-desktop`, `live-map-light-desktop`, `history-and-playback-desktop`, `live-map-phone-390px-dark`, `playback-phone-390px`, and `permission-denied`. Overlap check on 1280×800 desktop confirmed `overlapsDock: false`, `overlapsRecenter: false`, `overlapsAttr: false`.
+- **10-second live-map performance trace (two users moving live via Kafka, Vite dev server):** `scriptTimeMs: 601 ms` / `10,000 ms`, `layoutTimeMs: 6 ms`, `mainThreadBusyPct: 9.29%` (~90.7% idle), 5 brief tasks `54–67 ms` (dev React/HMR overhead; max `67 ms`); hidden-tab check confirmed `data-tab-hidden="true"` sets `animationPlayState: "paused"` on `.signal-dot-breathe` and `.signal-radar-ring`.
+- **Screenshots:** before/after desktop & 390 px (dark & light), collapsed permission card, command palette, reduced-motion stepped playback, phone playback, and desktop playback sequence saved in `docs/screenshots/phase-3.2/`.
+- **Not verified:** real mobile devices (iOS Safari / Android Chrome), macOS Safari, and desktop Firefox were not run in this environment.
 
 ---
 
