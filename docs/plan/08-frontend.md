@@ -396,15 +396,15 @@ Check current versions of every package before installing.
 ## 12. "Not made by a template" checklist
 
 - [ ] Only one accent colour is visible on a normal screen
-- [ ] Blur is used only on the three small glass pieces (status island, avatar stack, action dock)
+- [ ] Blur is used only on the three small glass pieces (status island, avatar stack, action dock + re-center pill); the history playback bar stays solid (`.signal-solid`)
 - [ ] No full-height sidebar and no full-width navbar anywhere
-- [ ] Panning or zooming the map never gets undone by the follow-me camera
+- [ ] Panning or zooming the map never gets undone by the follow-me camera or history playback
 - [ ] Real copy everywhere ("Share live location", never "Enable feature")
 - [ ] Cards are not all the same size and radius; hierarchy comes from spacing and weight
 - [ ] One icon set, no emoji in the UI
-- [ ] Map tiles are not default OSM
-- [ ] Every state in section 10 has been designed, not left as a blank
-- [ ] Animations all use the shared tokens in section 7, pause when hidden, and honour `prefers-reduced-motion`
+- [ ] Map tiles are not default OSM, and Esri Reference labels sit in an un-dimmed pane above darkened dark-mode tiles
+- [ ] Every state in section 10 has been designed, not left as a blank (permission-denied card is collapsible)
+- [ ] Animations all use the shared tokens in section 7, pause when hidden (both login and live map), and honour `prefers-reduced-motion`
 - [ ] Signed-out login screen stays always dark, keeps its card solid (specular rim/shadow only, no blur), and labels simulated pipeline visuals clearly (`Preview · simulated`)
 
 ## Reconciliation with Part 2
