@@ -39,6 +39,7 @@ export interface PlaybackTimeline {
   totalRealMs: number;
   startTimeMs: number;
   endTimeMs: number;
+  spansMultipleDays: boolean;
   compressedGaps: PlaybackSegment[];
 }
 
@@ -152,6 +153,7 @@ export function buildPlaybackTimeline(
     totalRealMs: Math.max(0, endTimeMs - startTimeMs),
     startTimeMs,
     endTimeMs,
+    spansMultipleDays: trailSpansMultipleDays(startTimeMs, endTimeMs),
     compressedGaps: segments.filter((s) => s.compressed),
   };
 }
@@ -256,11 +258,41 @@ export function stepPlaybackPoint(
   return 0;
 }
 
-export function formatPlaybackTime(timeMs: number): string {
-  return new Date(timeMs).toLocaleTimeString([], {
+/**
+ * Returns true when the start and end timestamps fall on different local calendar days.
+ */
+export function trailSpansMultipleDays(startTimeMs: number, endTimeMs: number): boolean {
+  const start = new Date(startTimeMs);
+  const end = new Date(endTimeMs);
+  return (
+    start.getFullYear() !== end.getFullYear() ||
+    start.getMonth() !== end.getMonth() ||
+    start.getDate() !== end.getDate()
+  );
+}
+
+/**
+ * Formats a playback timestamp in local time.
+ * Single-day trails stay time-only ("14:32:05"); multi-day trails include the short date
+ * ("Dec 7, 14:32:05") so 7d windows clearly show which day the playhead is on.
+ */
+export function formatPlaybackTime(timeMs: number, includeDate = false): string {
+  const date = new Date(timeMs);
+  if (includeDate) {
+    return date.toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  }
+  return date.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
+    hourCycle: 'h23',
   });
 }
 

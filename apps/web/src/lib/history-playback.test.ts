@@ -4,9 +4,11 @@ import {
   buildPlaybackTimeline,
   COMPRESSED_GAP_PLAYBACK_MS,
   formatDurationCompact,
+  formatPlaybackTime,
   IDLE_GAP_THRESHOLD_MS,
   samplePlaybackTimeline,
   stepPlaybackPoint,
+  trailSpansMultipleDays,
 } from './history-playback.js';
 
 function makeHistory(points: Array<{ lat: number; lng: number; iso: string }>): HistoryFeature {
@@ -114,5 +116,46 @@ describe('[F10][C-playback] history-playback pure functions', () => {
     expect(formatDurationCompact(45_000)).toBe('45s');
     expect(formatDurationCompact(14 * 60_000)).toBe('14m');
     expect(formatDurationCompact(80 * 60_000)).toBe('1h 20m');
+  });
+
+  it('[F10][C-playback] keeps single-day trails time-only and shows date + time on multi-day trails', () => {
+    // Use local-time Dates so the test is deterministic in every timezone
+    const day1Morning = new Date(2026, 11, 7, 9, 15, 5);
+    const day1Afternoon = new Date(2026, 11, 7, 14, 32, 5);
+    const day3Afternoon = new Date(2026, 11, 9, 16, 45, 30);
+
+    const singleDay = buildPlaybackTimeline(
+      makeHistory([
+        { lat: 23.02, lng: 72.57, iso: day1Morning.toISOString() },
+        { lat: 23.021, lng: 72.571, iso: day1Afternoon.toISOString() },
+      ]),
+    )!;
+
+    expect(singleDay.spansMultipleDays).toBe(false);
+    expect(trailSpansMultipleDays(day1Morning.getTime(), day1Afternoon.getTime())).toBe(false);
+
+    const singleLabel = formatPlaybackTime(day1Afternoon.getTime(), singleDay.spansMultipleDays);
+    // Time-only: hh:mm:ss without a month or day prefix
+    expect(singleLabel).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(singleLabel).toBe('14:32:05');
+
+    const multiDay = buildPlaybackTimeline(
+      makeHistory([
+        { lat: 23.02, lng: 72.57, iso: day1Afternoon.toISOString() },
+        { lat: 23.025, lng: 72.575, iso: day3Afternoon.toISOString() },
+      ]),
+    )!;
+
+    expect(multiDay.spansMultipleDays).toBe(true);
+    expect(trailSpansMultipleDays(day1Afternoon.getTime(), day3Afternoon.getTime())).toBe(true);
+
+    const multiStartLabel = formatPlaybackTime(multiDay.startTimeMs, multiDay.spansMultipleDays);
+    const multiEndLabel = formatPlaybackTime(multiDay.endTimeMs, multiDay.spansMultipleDays);
+    // Includes both the calendar day and hh:mm:ss time (e.g. "Dec 7, 14:32:05")
+    expect(multiStartLabel).toContain('7');
+    expect(multiStartLabel).toContain('14:32:05');
+    expect(multiStartLabel).not.toBe(singleLabel);
+    expect(multiEndLabel).toContain('9');
+    expect(multiEndLabel).toContain('16:45:30');
   });
 });

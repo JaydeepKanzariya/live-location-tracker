@@ -44,9 +44,9 @@ export default function HistoryPlaybackBar({
       ? Math.max(0, Math.min(100, (progressMs / timeline.totalPlaybackMs) * 100))
       : 0;
 
-  const currentTimeText = formatPlaybackTime(sample.timeMs);
-  const startTimeText = formatPlaybackTime(timeline.startTimeMs);
-  const endTimeText = formatPlaybackTime(timeline.endTimeMs);
+  const currentTimeText = formatPlaybackTime(sample.timeMs, timeline.spansMultipleDays);
+  const startTimeText = formatPlaybackTime(timeline.startTimeMs, timeline.spansMultipleDays);
+  const endTimeText = formatPlaybackTime(timeline.endTimeMs, timeline.spansMultipleDays);
   const ariaValueText = `${currentTimeText} (point ${sample.pointIndex + 1} of ${timeline.points.length})`;
 
   const seekFromClientX = useCallback(
@@ -133,7 +133,7 @@ export default function HistoryPlaybackBar({
           </span>
           <span
             data-testid="playback-timestamp"
-            className="font-mono-tabular text-[12px] font-semibold"
+            className="font-mono-tabular whitespace-nowrap text-[12px] font-semibold"
             style={{ color: 'var(--text)' }}
           >
             {currentTimeText}
@@ -285,11 +285,11 @@ export default function HistoryPlaybackBar({
           </div>
 
           <div
-            className="font-mono-tabular mt-1 flex items-center justify-between text-[10px]"
+            className="font-mono-tabular mt-1 flex items-center justify-between gap-2 text-[10px]"
             style={{ color: 'var(--text-muted)' }}
           >
-            <span>{startTimeText}</span>
-            <span>{endTimeText}</span>
+            <span className="whitespace-nowrap">{startTimeText}</span>
+            <span className="whitespace-nowrap">{endTimeText}</span>
           </div>
         </div>
 

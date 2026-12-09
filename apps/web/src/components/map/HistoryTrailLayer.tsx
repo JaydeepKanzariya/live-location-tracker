@@ -7,6 +7,7 @@ import {
   formatPlaybackTime,
   samplePlaybackTimeline,
   stepPlaybackPoint,
+  trailSpansMultipleDays,
   type PlaybackTimeline,
 } from '../../lib/history-playback.js';
 import { usePlaybackStore } from '../../store/usePlaybackStore.js';
@@ -62,9 +63,20 @@ export function HistoryTrailLayer({
     // Start & end endpoint dots with hover timestamps
     const startPt = latLngs[0]!;
     const endPt = latLngs[latLngs.length - 1]!;
-    const startLabel = timestamps[0] ? new Date(timestamps[0]).toLocaleTimeString() : 'Start';
-    const endLabel = timestamps[timestamps.length - 1]
-      ? new Date(timestamps[timestamps.length - 1]!).toLocaleTimeString()
+    const startMs = timestamps[0] ? Date.parse(timestamps[0]) : Number.NaN;
+    const endMs = timestamps[timestamps.length - 1]
+      ? Date.parse(timestamps[timestamps.length - 1]!)
+      : Number.NaN;
+    const includeDateInTooltips =
+      timeline?.spansMultipleDays ??
+      (Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? trailSpansMultipleDays(startMs, endMs)
+        : false);
+    const startLabel = Number.isFinite(startMs)
+      ? formatPlaybackTime(startMs, includeDateInTooltips)
+      : 'Start';
+    const endLabel = Number.isFinite(endMs)
+      ? formatPlaybackTime(endMs, includeDateInTooltips)
       : 'Latest';
 
     L.circleMarker(startPt, {
@@ -116,7 +128,9 @@ export function HistoryTrailLayer({
       }).addTo(group);
 
       const playheadMarker = L.marker([initialSample.lat, initialSample.lng], {
-        icon: buildPlayheadIcon(formatPlaybackTime(initialSample.timeMs)),
+        icon: buildPlayheadIcon(
+          formatPlaybackTime(initialSample.timeMs, timeline.spansMultipleDays),
+        ),
         zIndexOffset: 1_100,
         interactive: false,
       }).addTo(group);
@@ -137,7 +151,10 @@ export function HistoryTrailLayer({
           .getElement()
           ?.querySelector<HTMLElement>('[data-testid="playback-head-marker"]');
         if (headEl) {
-          headEl.dataset['playbackTime'] = formatPlaybackTime(sample.timeMs);
+          headEl.dataset['playbackTime'] = formatPlaybackTime(
+            sample.timeMs,
+            timeline.spansMultipleDays,
+          );
         }
       };
 
