@@ -8,6 +8,7 @@ import {
   Info,
   MapPin,
   Navigation,
+  Play,
   Route,
   Terminal,
   Trash2,
@@ -15,7 +16,11 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import type { HistoryFeature } from '../../api/history.js';
+import {
+  DEFAULT_HISTORY_LIMIT,
+  type HistoryFeature,
+  type HistoryWindowSpec,
+} from '../../api/history.js';
 import type { GeoPermissionState } from '../../hooks/useGeolocationStream.js';
 import {
   formatAccuracy,
@@ -39,9 +44,14 @@ export interface PresencePanelContentProps {
   onFlyToPeer: (userId: string, lat: number, lng: number) => void;
   onCenterOnSelf: () => void;
   historyVisible: boolean;
+  historyWindow: HistoryWindowSpec;
+  onChangeHistoryWindow: (windowSpec: HistoryWindowSpec) => void;
   historyLoading: boolean;
   historyError: boolean;
   historyData: HistoryFeature | undefined;
+  onOpenPlayback: () => void;
+  playbackOpen: boolean;
+  mobilePlaybackSlot?: React.ReactNode;
   onEraseHistory: () => void;
   erasingHistory: boolean;
   simulatorEnabled: boolean;
@@ -57,9 +67,14 @@ export function PresencePanelContent({
   onFlyToPeer,
   onCenterOnSelf,
   historyVisible,
+  historyWindow,
+  onChangeHistoryWindow,
   historyLoading,
   historyError,
   historyData,
+  onOpenPlayback,
+  playbackOpen,
+  mobilePlaybackSlot,
   onEraseHistory,
   erasingHistory,
   simulatorEnabled,
@@ -591,7 +606,7 @@ export function PresencePanelContent({
                 className="m-0 text-[11px] font-semibold uppercase tracking-[0.06em]"
                 style={{ color: 'var(--text-muted)' }}
               >
-                My history (30m)
+                My history ({historyWindow})
               </h2>
             </div>
             {historyData && (
@@ -602,6 +617,35 @@ export function PresencePanelContent({
                 {historyData.properties.count} pt{historyData.properties.count === 1 ? '' : 's'}
               </span>
             )}
+          </div>
+
+          {/* Window selector using existing GET /api/locations/history?window=30m|2h|7d */}
+          <div
+            className="mt-2 inline-flex rounded-[8px] p-0.5"
+            style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+            role="group"
+            aria-label="History time window"
+          >
+            {(['30m', '2h', '7d'] as const).map((win) => {
+              const active = historyWindow === win;
+              return (
+                <button
+                  key={win}
+                  type="button"
+                  data-testid={`history-window-${win}`}
+                  aria-pressed={active}
+                  onClick={() => onChangeHistoryWindow(win)}
+                  className="font-mono-tabular signal-pressable cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: active ? 'var(--accent)' : 'transparent',
+                    color: active ? 'var(--accent-ink)' : 'var(--text-muted)',
+                    border: 'none',
+                  }}
+                >
+                  {win}
+                </button>
+              );
+            })}
           </div>
 
           {historyLoading ? (
@@ -616,7 +660,7 @@ export function PresencePanelContent({
           ) : !historyData || historyData.properties.count === 0 ? (
             <div data-testid="history-empty-state" className="mt-2">
               <p className="m-0 text-[12px] font-medium" style={{ color: 'var(--text)' }}>
-                No stored points in the last 30 min.
+                No stored points in the last {historyWindow}.
               </p>
               <p className="mt-1 mb-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 Downsampling keeps roughly 1 point per 10 m moved or 30 s elapsed.
@@ -626,11 +670,40 @@ export function PresencePanelContent({
             <div data-testid="history-data-state" className="mt-2">
               <p className="m-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 {historyData.properties.count === 1
-                  ? '1 stored point found (at least 2 points are needed to draw a dashed trail).'
+                  ? '1 stored point found (at least 2 points are needed to draw or replay a trail).'
                   : `Drawing ${historyData.properties.count} downsampled points from TimescaleDB.`}
               </p>
 
-              <div className="mt-2.5">
+              {historyData.properties.count >= DEFAULT_HISTORY_LIMIT && (
+                <p
+                  className="font-mono-tabular mt-1 mb-0 text-[11px]"
+                  style={{ color: 'var(--warn)' }}
+                >
+                  Showing the most recent {DEFAULT_HISTORY_LIMIT.toLocaleString()} points.
+                </p>
+              )}
+
+              {/* Mobile playback bar renders inline inside the bottom sheet */}
+              {mobilePlaybackSlot}
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {historyData.properties.count >= 2 && !playbackOpen && (
+                  <button
+                    type="button"
+                    data-testid="open-history-playback"
+                    onClick={onOpenPlayback}
+                    className="signal-pressable inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--accent)',
+                      color: 'var(--accent-ink)',
+                      border: 'none',
+                    }}
+                  >
+                    <Play size={11} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Play history</span>
+                  </button>
+                )}
+
                 {!confirmErase ? (
                   <button
                     type="button"

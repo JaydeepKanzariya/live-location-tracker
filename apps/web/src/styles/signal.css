@@ -694,6 +694,28 @@ body,
   animation: signal-marker-enter var(--dur-base) var(--ease-out) both;
 }
 
+/* History playback playhead marker & compressed-gap slider segments */
+.signal-playback-head {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2.5px solid var(--bg);
+  box-shadow:
+    0 0 0 4px rgb(var(--accent-rgb) / 0.28),
+    0 4px 12px var(--rim-shade);
+}
+
+.signal-playback-gap-marker {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 75%, transparent) 0 2px,
+    transparent 2px 4px
+  );
+  border-left: 1px solid var(--warn);
+  border-right: 1px solid var(--warn);
+}
+
 /* Breathing connection dot (2 s ease-in-out opacity .5 <-> 1) */
 @keyframes signal-dot-breathe {
   0%,

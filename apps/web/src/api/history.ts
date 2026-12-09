@@ -28,8 +28,13 @@ const EraseHistoryResponseSchema = z.strictObject({
 
 export type EraseHistoryResponse = z.infer<typeof EraseHistoryResponseSchema>;
 
+export type HistoryWindowSpec = '30m' | '2h' | '7d';
+
+/** Default point cap enforced by GET /api/locations/history when no explicit limit is passed. */
+export const DEFAULT_HISTORY_LIMIT = 1_000;
+
 export async function fetchHistory(
-  windowSpec = '30m',
+  windowSpec: HistoryWindowSpec = '30m',
   signal?: AbortSignal,
 ): Promise<HistoryFeature> {
   const res = await fetch(`/api/locations/history?window=${encodeURIComponent(windowSpec)}`, {
@@ -72,10 +77,10 @@ export async function eraseMyHistory(): Promise<EraseHistoryResponse> {
 
 export function useLocationHistory(options: {
   enabled: boolean;
-  windowSpec?: string;
+  windowSpec?: HistoryWindowSpec;
   onUnauthorized?: () => void;
 }) {
-  const windowSpec = options.windowSpec ?? '30m';
+  const windowSpec: HistoryWindowSpec = options.windowSpec ?? '30m';
   return useQuery({
     queryKey: ['locations', 'history', windowSpec],
     enabled: options.enabled,

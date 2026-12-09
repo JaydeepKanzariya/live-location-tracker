@@ -2,14 +2,21 @@ import type { SessionUser } from '@llt/contracts';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { useQueryClient } from '@tanstack/react-query';
 import { MotionConfig } from 'motion/react';
-import { lazy, Suspense, useCallback, useEffect, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { AUTH_ME_QUERY_KEY } from '../api/auth.js';
-import { useEraseHistory, useLocationHistory } from '../api/history.js';
+import {
+  DEFAULT_HISTORY_LIMIT,
+  useEraseHistory,
+  useLocationHistory,
+  type HistoryWindowSpec,
+} from '../api/history.js';
 import { useGeolocationStream } from '../hooks/useGeolocationStream.js';
 import { getPrefersReducedMotion, useIsPhoneViewport } from '../hooks/usePrefersReducedMotion.js';
 import { useSocketBridge } from '../hooks/useSocketBridge.js';
 import { FollowCameraController } from '../lib/follow-camera.js';
+import { buildPlaybackTimeline } from '../lib/history-playback.js';
+import { usePlaybackStore } from '../store/usePlaybackStore.js';
 import { usePresenceStore } from '../store/usePresenceStore.js';
 import { useUiStore } from '../store/useUiStore.js';
 import { ErrorBoundary } from './ErrorBoundary.js';
@@ -21,6 +28,7 @@ import { LiveMap } from './map/LiveMap.js';
 
 const MobileBottomSheet = lazy(() => import('./hud/MobileBottomSheet.js'));
 const CommandPalette = lazy(() => import('./hud/CommandPalette.js'));
+const HistoryPlaybackBar = lazy(() => import('./hud/HistoryPlaybackBar.js'));
 
 const SIMULATOR_ENABLED = import.meta.env.VITE_ENABLE_SIMULATOR !== 'false';
 
@@ -37,6 +45,13 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
   const setSelectedUserId = useUiStore((s) => s.setSelectedUserId);
   const setPanelExpanded = useUiStore((s) => s.setPanelExpanded);
   const sessionExpired = usePresenceStore((s) => s.sessionExpired);
+  const playbackOpen = usePlaybackStore((s) => s.open);
+  const playbackStatus = usePlaybackStore((s) => s.status);
+
+  const [historyWindow, setHistoryWindow] = useState<HistoryWindowSpec>('30m');
+  const playbackDismissedRef = useRef(false);
+  const wasFollowingBeforePlaybackRef = useRef(false);
+  const pendingPlayFromCommandRef = useRef(false);
 
   const cameraRef = useRef<FollowCameraController | null>(null);
   if (!cameraRef.current) {
@@ -79,11 +94,66 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
 
   const historyQuery = useLocationHistory({
     enabled: historyVisible && !sessionExpired,
-    windowSpec: '30m',
+    windowSpec: historyWindow,
     onUnauthorized: handleApiUnauthorized,
   });
 
   const eraseMutation = useEraseHistory(handleApiUnauthorized);
+
+  const playbackTimeline = useMemo(
+    () => buildPlaybackTimeline(historyQuery.data),
+    [historyQuery.data],
+  );
+
+  // Sync playback store lifecycle with history visibility and data (>= 2 points opens paused).
+  useEffect(() => {
+    if (!historyVisible || sessionExpired) {
+      playbackDismissedRef.current = false;
+      pendingPlayFromCommandRef.current = false;
+      usePlaybackStore.getState().reset();
+      return;
+    }
+
+    if (!playbackTimeline) {
+      usePlaybackStore.getState().close();
+      return;
+    }
+
+    if (!playbackDismissedRef.current) {
+      usePlaybackStore.getState().openPlayback(playbackTimeline.totalPlaybackMs);
+      if (pendingPlayFromCommandRef.current) {
+        pendingPlayFromCommandRef.current = false;
+        usePlaybackStore.getState().play();
+      }
+    }
+  }, [historyVisible, sessionExpired, playbackTimeline]);
+
+  // Suspend follow-me camera while playback is playing and restore afterwards.
+  useEffect(() => {
+    if (playbackStatus === 'playing') {
+      wasFollowingBeforePlaybackRef.current = cameraRef.current?.isFollowing ?? false;
+      cameraRef.current?.release();
+    } else if (wasFollowingBeforePlaybackRef.current) {
+      wasFollowingBeforePlaybackRef.current = false;
+      if (usePresenceStore.getState().isSharing) {
+        cameraRef.current?.setFollowing(true);
+      }
+    }
+  }, [playbackStatus]);
+
+  // Pause playback when the tab becomes hidden and reset on sign-out / unmount.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        usePlaybackStore.getState().pause();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      usePlaybackStore.getState().reset();
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -113,11 +183,53 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
 
   const handleToggleHistory = useCallback(() => {
     const next = !useUiStore.getState().historyVisible;
+    playbackDismissedRef.current = false;
     toggleHistoryVisible();
     if (next) {
       setPanelExpanded(true);
+    } else {
+      usePlaybackStore.getState().reset();
     }
   }, [setPanelExpanded, toggleHistoryVisible]);
+
+  const handleChangeHistoryWindow = useCallback((nextWindow: HistoryWindowSpec) => {
+    setHistoryWindow(nextWindow);
+    playbackDismissedRef.current = false;
+    usePlaybackStore.getState().reset();
+  }, []);
+
+  const handleOpenPlayback = useCallback(() => {
+    playbackDismissedRef.current = false;
+    if (playbackTimeline) {
+      usePlaybackStore.getState().openPlayback(playbackTimeline.totalPlaybackMs);
+    }
+  }, [playbackTimeline]);
+
+  const handleClosePlayback = useCallback(() => {
+    playbackDismissedRef.current = true;
+    usePlaybackStore.getState().close();
+  }, []);
+
+  const handlePlayHistoryCommand = useCallback(() => {
+    const pb = usePlaybackStore.getState();
+    if (pb.status === 'playing') {
+      pb.pause();
+      return;
+    }
+    playbackDismissedRef.current = false;
+    if (!useUiStore.getState().historyVisible) {
+      pendingPlayFromCommandRef.current = true;
+      useUiStore.getState().setHistoryVisible(true);
+      setPanelExpanded(true);
+      return;
+    }
+    if (playbackTimeline) {
+      pb.openPlayback(playbackTimeline.totalPlaybackMs);
+      pb.play();
+    } else {
+      toast.info('At least 2 stored history points are needed to replay.');
+    }
+  }, [playbackTimeline, setPanelExpanded]);
 
   const handleToggleTheme = useCallback(() => {
     const doc = document as Document & { startViewTransition?: (cb: () => void) => void };
@@ -131,6 +243,7 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
   const handleEraseHistory = useCallback(() => {
     eraseMutation.mutate(undefined, {
       onSuccess: (res) => {
+        usePlaybackStore.getState().reset();
         toast.success(
           res.deletedRows === 0
             ? 'History is already clear'
@@ -143,6 +256,23 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
     });
   }, [eraseMutation]);
 
+  const truncatedCap =
+    historyQuery.data && historyQuery.data.properties.count >= DEFAULT_HISTORY_LIMIT
+      ? DEFAULT_HISTORY_LIMIT
+      : null;
+
+  const playbackBarElement =
+    historyVisible && playbackOpen && playbackTimeline ? (
+      <Suspense fallback={null}>
+        <HistoryPlaybackBar
+          timeline={playbackTimeline}
+          variant={isPhone ? 'mobile' : 'desktop'}
+          truncatedCap={truncatedCap}
+          onClose={handleClosePlayback}
+        />
+      </Suspense>
+    ) : null;
+
   const sharedPanelProps = {
     user,
     permission: geo.permission,
@@ -153,9 +283,14 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
     onFlyToPeer: handleFlyToPeer,
     onCenterOnSelf: handleRecenter,
     historyVisible,
+    historyWindow,
+    onChangeHistoryWindow: handleChangeHistoryWindow,
     historyLoading: historyQuery.isLoading,
     historyError: historyQuery.isError,
     historyData: historyQuery.data,
+    onOpenPlayback: handleOpenPlayback,
+    playbackOpen,
+    mobilePlaybackSlot: isPhone ? playbackBarElement : null,
     onEraseHistory: handleEraseHistory,
     erasingHistory: eraseMutation.isPending,
     simulatorEnabled: SIMULATOR_ENABLED,
@@ -171,6 +306,8 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
             cameraRef={cameraRef as React.RefObject<FollowCameraController>}
             historyVisible={historyVisible}
             historyData={historyQuery.data}
+            playbackTimeline={playbackTimeline}
+            playbackOpen={playbackOpen}
           />
         </ErrorBoundary>
 
@@ -201,6 +338,7 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
             onToggleSimulator={geo.toggleSimulator}
             onToggleTheme={handleToggleTheme}
             onToggleHistory={handleToggleHistory}
+            playbackSlot={!isPhone ? playbackBarElement : null}
           />
         </ErrorBoundary>
 
@@ -215,6 +353,7 @@ export default function AuthenticatedWorkspace({ user }: { user: SessionUser }) 
               onRecenter={handleRecenter}
               onToggleSharing={geo.toggleSharing}
               onToggleHistory={handleToggleHistory}
+              onPlayHistory={handlePlayHistoryCommand}
               onToggleTheme={handleToggleTheme}
               onToggleSimulator={geo.toggleSimulator}
             />

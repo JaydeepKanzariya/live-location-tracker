@@ -3,18 +3,44 @@ import { useEffect, useRef } from 'react';
 import { useMap } from 'react-leaflet';
 import type { HistoryFeature } from '../../api/history.js';
 import { getPrefersReducedMotion } from '../../hooks/usePrefersReducedMotion.js';
+import {
+  formatPlaybackTime,
+  samplePlaybackTimeline,
+  stepPlaybackPoint,
+  type PlaybackTimeline,
+} from '../../lib/history-playback.js';
+import { usePlaybackStore } from '../../store/usePlaybackStore.js';
 
 export interface HistoryTrailLayerProps {
   visible: boolean;
   data: HistoryFeature | undefined;
+  timeline: PlaybackTimeline | null;
+  playbackOpen: boolean;
+}
+
+function buildPlayheadIcon(timeLabel: string): L.DivIcon {
+  return L.divIcon({
+    className: 'signal-marker-wrapper',
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+    html: `<div class="signal-playback-head" data-testid="playback-head-marker" data-playback-time="${timeLabel}" role="img" aria-label="History playback position"></div>`,
+  });
 }
 
 /**
  * Renders the signed-in user's stored history trail from GET /api/locations/history.
- * Uses Leaflet's SVG renderer so we can animate `stroke-dashoffset` -> 0 once per toggle
- * over ~1.2 s (`--ease-move`), then settle into the dashed style (DESIGN.md §6 & §7).
+ * - Static mode: SVG renderer animates `stroke-dashoffset` -> 0 once per toggle (~1.2 s),
+ *   then settles to dashed (DESIGN.md §6 & §7).
+ * - Playback mode: draws travelled path solid (`var(--accent)`), remaining path dimmed dashed,
+ *   and drives the playhead imperatively via `requestAnimationFrame` (or discrete point steps
+ *   under `prefers-reduced-motion`) with zero per-frame React re-renders.
  */
-export function HistoryTrailLayer({ visible, data }: HistoryTrailLayerProps) {
+export function HistoryTrailLayer({
+  visible,
+  data,
+  timeline,
+  playbackOpen,
+}: HistoryTrailLayerProps) {
   const map = useMap();
   const hasAnimatedThisToggleRef = useRef(false);
 
@@ -33,17 +59,7 @@ export function HistoryTrailLayer({ visible, data }: HistoryTrailLayerProps) {
     const svgRenderer = L.svg();
     const group = L.layerGroup().addTo(map);
 
-    const polyline = L.polyline(latLngs, {
-      renderer: svgRenderer,
-      color: 'var(--accent)',
-      weight: 3,
-      opacity: 0.9,
-      dashArray: '6 8',
-      lineCap: 'round',
-      lineJoin: 'round',
-    }).addTo(group);
-
-    // Start & end markers with timestamp tooltips on hover
+    // Start & end endpoint dots with hover timestamps
     const startPt = latLngs[0]!;
     const endPt = latLngs[latLngs.length - 1]!;
     const startLabel = timestamps[0] ? new Date(timestamps[0]).toLocaleTimeString() : 'Start';
@@ -73,7 +89,167 @@ export function HistoryTrailLayer({ visible, data }: HistoryTrailLayerProps) {
       .bindTooltip(`Latest · ${endLabel}`, { direction: 'top', offset: [0, -6] })
       .addTo(group);
 
-    // Draw-in animation: once per toggle, skipped on prefers-reduced-motion
+    // PLAYBACK MODE: split travelled (solid) + remaining (dimmed dashed) + imperative rAF playhead
+    if (playbackOpen && timeline) {
+      const initialMs = usePlaybackStore.getState().progressMs;
+      const initialSample = samplePlaybackTimeline(timeline, initialMs);
+
+      const remainingLine = L.polyline(initialSample.remainingLatLngs, {
+        renderer: svgRenderer,
+        color: 'var(--accent)',
+        weight: 3,
+        opacity: 0.32,
+        dashArray: '5 7',
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(group);
+
+      const travelledLine = L.polyline(initialSample.travelledLatLngs, {
+        renderer: svgRenderer,
+        color: 'var(--accent)',
+        weight: 3.5,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(group);
+
+      const playheadMarker = L.marker([initialSample.lat, initialSample.lng], {
+        icon: buildPlayheadIcon(formatPlaybackTime(initialSample.timeMs)),
+        zIndexOffset: 1_100,
+        interactive: false,
+      }).addTo(group);
+
+      let currentMs = initialMs;
+      let lastSeekNonce = usePlaybackStore.getState().seekNonce;
+      let rafId = 0;
+      let stepTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastFrameTs = 0;
+      let lastUiSyncTs = 0;
+
+      const renderAt = (ms: number) => {
+        const sample = samplePlaybackTimeline(timeline, ms);
+        travelledLine.setLatLngs(sample.travelledLatLngs);
+        remainingLine.setLatLngs(sample.remainingLatLngs);
+        playheadMarker.setLatLng([sample.lat, sample.lng]);
+        const headEl = playheadMarker
+          .getElement()
+          ?.querySelector<HTMLElement>('[data-testid="playback-head-marker"]');
+        if (headEl) {
+          headEl.dataset['playbackTime'] = formatPlaybackTime(sample.timeMs);
+        }
+      };
+
+      const stopLoop = () => {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (stepTimer !== null) {
+          clearTimeout(stepTimer);
+          stepTimer = null;
+        }
+      };
+
+      const scheduleReducedMotionStep = () => {
+        const state = usePlaybackStore.getState();
+        if (state.status !== 'playing' || !state.open) return;
+
+        const nextMs = stepPlaybackPoint(timeline, currentMs, 1);
+        const stepDelta = Math.max(200, nextMs - currentMs);
+        const delayMs = Math.max(220, Math.min(900, Math.round(stepDelta / state.speed)));
+
+        stepTimer = setTimeout(() => {
+          stepTimer = null;
+          const latest = usePlaybackStore.getState();
+          if (latest.status !== 'playing' || !latest.open) return;
+          currentMs = nextMs;
+          renderAt(currentMs);
+          const ended = currentMs >= timeline.totalPlaybackMs;
+          latest.syncProgress(currentMs, ended);
+          if (!ended) {
+            scheduleReducedMotionStep();
+          }
+        }, delayMs);
+      };
+
+      const tickRaf = (now: number) => {
+        const state = usePlaybackStore.getState();
+        if (state.status !== 'playing' || !state.open) {
+          rafId = 0;
+          return;
+        }
+
+        const dt = lastFrameTs > 0 ? Math.min(now - lastFrameTs, 100) : 16;
+        lastFrameTs = now;
+        currentMs = Math.min(timeline.totalPlaybackMs, currentMs + dt * state.speed);
+        renderAt(currentMs);
+
+        const ended = currentMs >= timeline.totalPlaybackMs;
+        if (ended || now - lastUiSyncTs >= 90) {
+          lastUiSyncTs = now;
+          state.syncProgress(currentMs, ended);
+        }
+
+        if (!ended) {
+          rafId = requestAnimationFrame(tickRaf);
+        } else {
+          rafId = 0;
+        }
+      };
+
+      const syncFromStore = () => {
+        const state = usePlaybackStore.getState();
+
+        // Explicit user seek/step/restart: snap playhead immediately
+        if (state.seekNonce !== lastSeekNonce) {
+          lastSeekNonce = state.seekNonce;
+          currentMs = state.progressMs;
+          renderAt(currentMs);
+        }
+
+        if (state.status === 'playing' && state.open) {
+          if (getPrefersReducedMotion()) {
+            if (rafId !== 0) {
+              cancelAnimationFrame(rafId);
+              rafId = 0;
+            }
+            if (stepTimer === null) {
+              scheduleReducedMotionStep();
+            }
+          } else if (rafId === 0) {
+            lastFrameTs = performance.now();
+            lastUiSyncTs = lastFrameTs;
+            rafId = requestAnimationFrame(tickRaf);
+          }
+        } else {
+          stopLoop();
+        }
+      };
+
+      renderAt(currentMs);
+      syncFromStore();
+      const unsub = usePlaybackStore.subscribe(syncFromStore);
+
+      return () => {
+        unsub();
+        stopLoop();
+        group.remove();
+      };
+    }
+
+    // STATIC MODE: single dashed polyline with once-per-toggle draw-in animation
+    const polyline = L.polyline(latLngs, {
+      renderer: svgRenderer,
+      color: 'var(--accent)',
+      weight: 3,
+      opacity: 0.9,
+      dashArray: '6 8',
+      lineCap: 'round',
+      lineJoin: 'round',
+    }).addTo(group);
+
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     if (!hasAnimatedThisToggleRef.current && !getPrefersReducedMotion()) {
       hasAnimatedThisToggleRef.current = true;
@@ -99,7 +275,7 @@ export function HistoryTrailLayer({ visible, data }: HistoryTrailLayerProps) {
       if (settleTimer) clearTimeout(settleTimer);
       group.remove();
     };
-  }, [visible, data, map]);
+  }, [visible, data, timeline, playbackOpen, map]);
 
   return null;
 }

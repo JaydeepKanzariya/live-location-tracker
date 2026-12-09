@@ -4,6 +4,7 @@ import { MapContainer, useMap } from 'react-leaflet';
 import type { HistoryFeature } from '../../api/history.js';
 import type { FollowCameraController } from '../../lib/follow-camera.js';
 import { DEFAULT_CENTER, DEFAULT_ZOOM } from '../../lib/geo.js';
+import type { PlaybackTimeline } from '../../lib/history-playback.js';
 import type { ThemeMode } from '../../store/useUiStore.js';
 import { HistoryTrailLayer } from './HistoryTrailLayer.js';
 import { MarkerLayer } from './MarkerLayer.js';
@@ -25,9 +26,19 @@ export interface LiveMapProps {
   cameraRef: React.RefObject<FollowCameraController>;
   historyVisible: boolean;
   historyData?: HistoryFeature;
+  playbackTimeline: PlaybackTimeline | null;
+  playbackOpen: boolean;
 }
 
-export function LiveMap({ theme, user, cameraRef, historyVisible, historyData }: LiveMapProps) {
+export function LiveMap({
+  theme,
+  user,
+  cameraRef,
+  historyVisible,
+  historyData,
+  playbackTimeline,
+  playbackOpen,
+}: LiveMapProps) {
   return (
     <div
       className={`fixed inset-0 z-0 isolate h-[100dvh] w-screen ${theme === 'dark' ? 'signal-map-dark' : 'signal-map-light'}`}
@@ -43,7 +54,12 @@ export function LiveMap({ theme, user, cameraRef, historyVisible, historyData }:
         <BasemapLayers theme={theme} />
         <CameraBridge cameraRef={cameraRef} />
         <MarkerLayer user={user} cameraRef={cameraRef} />
-        <HistoryTrailLayer visible={historyVisible} data={historyData} />
+        <HistoryTrailLayer
+          visible={historyVisible}
+          data={historyData}
+          timeline={playbackTimeline}
+          playbackOpen={playbackOpen}
+        />
       </MapContainer>
     </div>
   );

@@ -11,6 +11,8 @@ export interface ActionDockProps {
   onToggleSimulator: () => void;
   onToggleTheme: () => void;
   onToggleHistory: () => void;
+  /** Desktop-only solid playback bar docked right-aligned above ActionDock. */
+  playbackSlot?: React.ReactNode;
 }
 
 const HUD_SPRING = { type: 'spring' as const, stiffness: 380, damping: 30 };
@@ -76,6 +78,7 @@ export function ActionDock({
   onToggleSimulator,
   onToggleTheme,
   onToggleHistory,
+  playbackSlot,
 }: ActionDockProps) {
   const isSharing = usePresenceStore((s) => s.isSharing);
   const selfLocal = usePresenceStore((s) => s.selfLocal);
@@ -89,98 +92,103 @@ export function ActionDock({
 
   return (
     <div
-      className={`pointer-events-none fixed right-3 z-[360] flex items-end gap-2.5 sm:right-4 ${
-        isPhone ? 'bottom-[112px]' : 'bottom-4'
+      className={`pointer-events-none fixed right-3 z-[360] flex flex-col items-end gap-2.5 sm:right-4 ${
+        isPhone ? 'bottom-[112px]' : 'bottom-7'
       }`}
       aria-label="Map actions"
     >
-      {/* Floating glass Re-center pill appears whenever manual pan/zoom releases follow-me */}
-      <AnimatePresence>
-        {showRecenterPill && (
-          <motion.button
-            key="recenter-pill"
-            type="button"
-            initial={{ opacity: 0, x: 10, scale: 0.95 }}
-            animate={{ opacity: 1, x: 0, scale: 1 }}
-            exit={{ opacity: 0, x: 10, scale: 0.95 }}
-            transition={HUD_SPRING}
-            onClick={onRecenter}
-            data-testid="recenter-pill"
-            className="signal-glass signal-noise signal-pressable pointer-events-auto flex h-11 cursor-pointer items-center gap-2 rounded-full px-4 text-[13px] font-medium"
-            style={{ color: 'var(--text)', border: 'none' }}
-          >
-            <Crosshair
-              size={15}
-              strokeWidth={1.5}
-              style={{ color: 'var(--accent)' }}
-              aria-hidden="true"
-            />
-            <span>Re-center</span>
-          </motion.button>
-        )}
-      </AnimatePresence>
+      {/* Solid history playback bar docked above ActionDock, right-aligned (desktop only) */}
+      {!isPhone && playbackSlot}
 
-      {/* Action dock — third and final glass island */}
-      <nav
-        aria-label="Map controls"
-        data-testid="action-dock"
-        className="signal-glass signal-noise pointer-events-auto flex flex-col gap-1 rounded-2xl p-1.5"
-      >
-        <DockButton
-          label={isFollowing ? 'Following your location' : 'Re-center on me'}
-          active={isSharing && isFollowing}
-          disabled={!selfLocal}
-          testId="dock-recenter"
-          isPhone={isPhone}
-          onClick={onRecenter}
-        >
-          <Crosshair size={18} strokeWidth={1.5} aria-hidden="true" />
-        </DockButton>
-
-        <DockButton
-          label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          testId="dock-theme"
-          isPhone={isPhone}
-          onClick={onToggleTheme}
-        >
-          {theme === 'dark' ? (
-            <Sun size={18} strokeWidth={1.5} aria-hidden="true" />
-          ) : (
-            <Moon size={18} strokeWidth={1.5} aria-hidden="true" />
+      <div className="flex items-end gap-2.5">
+        {/* Floating glass Re-center pill appears whenever manual pan/zoom releases follow-me */}
+        <AnimatePresence>
+          {showRecenterPill && (
+            <motion.button
+              key="recenter-pill"
+              type="button"
+              initial={{ opacity: 0, x: 10, scale: 0.95 }}
+              animate={{ opacity: 1, x: 0, scale: 1 }}
+              exit={{ opacity: 0, x: 10, scale: 0.95 }}
+              transition={HUD_SPRING}
+              onClick={onRecenter}
+              data-testid="recenter-pill"
+              className="signal-glass signal-noise signal-pressable pointer-events-auto flex h-11 cursor-pointer items-center gap-2 rounded-full px-4 text-[13px] font-medium"
+              style={{ color: 'var(--text)', border: 'none' }}
+            >
+              <Crosshair
+                size={15}
+                strokeWidth={1.5}
+                style={{ color: 'var(--accent)' }}
+                aria-hidden="true"
+              />
+              <span>Re-center</span>
+            </motion.button>
           )}
-        </DockButton>
+        </AnimatePresence>
 
-        <DockButton
-          label={historyVisible ? 'Hide my history trail' : 'Show my history trail (30m)'}
-          active={historyVisible}
-          testId="dock-history"
-          isPhone={isPhone}
-          onClick={onToggleHistory}
+        {/* Action dock — third and final glass island */}
+        <nav
+          aria-label="Map controls"
+          data-testid="action-dock"
+          className="signal-glass signal-noise pointer-events-auto flex flex-col gap-1 rounded-2xl p-1.5"
         >
-          <History size={18} strokeWidth={1.5} aria-hidden="true" />
-        </DockButton>
-
-        {simulatorEnabled && (
           <DockButton
-            label={simulatorActive ? 'Stop route simulator' : 'Simulate movement loop'}
-            active={simulatorActive}
-            testId="dock-simulator"
+            label={isFollowing ? 'Following your location' : 'Re-center on me'}
+            active={isSharing && isFollowing}
+            disabled={!selfLocal}
+            testId="dock-recenter"
             isPhone={isPhone}
-            onClick={onToggleSimulator}
+            onClick={onRecenter}
           >
-            <Route size={18} strokeWidth={1.5} aria-hidden="true" />
+            <Crosshair size={18} strokeWidth={1.5} aria-hidden="true" />
           </DockButton>
-        )}
 
-        <DockButton
-          label="Open command palette (⌘K)"
-          testId="dock-command-palette"
-          isPhone={isPhone}
-          onClick={() => setCommandPaletteOpen(true)}
-        >
-          <Command size={18} strokeWidth={1.5} aria-hidden="true" />
-        </DockButton>
-      </nav>
+          <DockButton
+            label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            testId="dock-theme"
+            isPhone={isPhone}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? (
+              <Sun size={18} strokeWidth={1.5} aria-hidden="true" />
+            ) : (
+              <Moon size={18} strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </DockButton>
+
+          <DockButton
+            label={historyVisible ? 'Hide my history trail' : 'Show my history trail'}
+            active={historyVisible}
+            testId="dock-history"
+            isPhone={isPhone}
+            onClick={onToggleHistory}
+          >
+            <History size={18} strokeWidth={1.5} aria-hidden="true" />
+          </DockButton>
+
+          {simulatorEnabled && (
+            <DockButton
+              label={simulatorActive ? 'Stop route simulator' : 'Simulate movement loop'}
+              active={simulatorActive}
+              testId="dock-simulator"
+              isPhone={isPhone}
+              onClick={onToggleSimulator}
+            >
+              <Route size={18} strokeWidth={1.5} aria-hidden="true" />
+            </DockButton>
+          )}
+
+          <DockButton
+            label="Open command palette (⌘K)"
+            testId="dock-command-palette"
+            isPhone={isPhone}
+            onClick={() => setCommandPaletteOpen(true)}
+          >
+            <Command size={18} strokeWidth={1.5} aria-hidden="true" />
+          </DockButton>
+        </nav>
+      </div>
     </div>
   );
 }
