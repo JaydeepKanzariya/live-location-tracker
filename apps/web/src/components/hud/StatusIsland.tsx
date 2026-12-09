@@ -310,7 +310,7 @@ export function StatusIsland({ user, acquiringGps, isPhone, onToggleSharing }: S
 
               <DropdownMenu.Item
                 onSelect={() => setCommandPaletteOpen(true)}
-                className="flex cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13px] outline-none hover:bg-[var(--surface-2)] focus:bg-[var(--surface-2)]"
+                className="flex cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13px] hover:bg-[var(--surface-2)] focus:bg-[var(--surface-2)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               >
                 <span className="flex items-center gap-2">
                   <Command size={15} strokeWidth={1.5} aria-hidden="true" />

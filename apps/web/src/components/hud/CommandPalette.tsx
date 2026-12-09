@@ -112,7 +112,7 @@ export default function CommandPalette({
         <Dialog.Content
           data-testid="command-palette"
           aria-label="Command palette"
-          className="signal-solid signal-noise fixed top-[18%] left-1/2 z-[810] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 overflow-hidden rounded-2xl p-0"
+          className="signal-solid signal-noise fixed top-[18%] left-1/2 z-[810] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 overflow-hidden rounded-2xl p-0 outline-none"
         >
           <Dialog.Title className="sr-only">Command palette</Dialog.Title>
           <Dialog.Description className="sr-only">
@@ -134,7 +134,7 @@ export default function CommandPalette({
                 value={query}
                 onValueChange={setQuery}
                 placeholder='Try "fly to bob", "show idle", "follow me", "play history"…'
-                className="w-full bg-transparent text-[14px] outline-none"
+                className="w-full rounded-[6px] bg-transparent px-1 py-0.5 text-[14px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                 style={{ color: 'var(--text)', border: 'none' }}
               />
             </div>
