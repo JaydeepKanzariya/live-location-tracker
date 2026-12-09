@@ -5,7 +5,7 @@ import type { HistoryFeature } from '../../api/history.js';
 import { getPrefersReducedMotion } from '../../hooks/usePrefersReducedMotion.js';
 import {
   formatPlaybackTime,
-  samplePlaybackTimeline,
+  samplePlaybackState,
   stepPlaybackPoint,
   trailSpansMultipleDays,
   type PlaybackTimeline,
@@ -101,12 +101,16 @@ export function HistoryTrailLayer({
       .bindTooltip(`Latest · ${endLabel}`, { direction: 'top', offset: [0, -6] })
       .addTo(group);
 
-    // PLAYBACK MODE: split travelled (solid) + remaining (dimmed dashed) + imperative rAF playhead
+    // PLAYBACK MODE: static dimmed dashed full trail + chunked solid travelled polylines + rAF playhead
     if (playbackOpen && timeline) {
+      const CHUNK_SEGMENTS = 48;
+      const allLatLngs: L.LatLng[] = timeline.points.map((p) => L.latLng(p.lat, p.lng));
       const initialMs = usePlaybackStore.getState().progressMs;
-      const initialSample = samplePlaybackTimeline(timeline, initialMs);
+      const initialSample = samplePlaybackState(timeline, initialMs);
+      const initialTimeLabel = formatPlaybackTime(initialSample.timeMs, timeline.spansMultipleDays);
 
-      const remainingLine = L.polyline(initialSample.remainingLatLngs, {
+      // Draw the full dimmed dashed remaining trail ONCE so Leaflet never re-projects all 1,000 points per frame.
+      L.polyline(allLatLngs, {
         renderer: svgRenderer,
         color: 'var(--accent)',
         weight: 3,
@@ -117,20 +121,38 @@ export function HistoryTrailLayer({
         interactive: false,
       }).addTo(group);
 
-      const travelledLine = L.polyline(initialSample.travelledLatLngs, {
+      const travelledStyle: L.PolylineOptions = {
         renderer: svgRenderer,
         color: 'var(--accent)',
         weight: 3.5,
-        opacity: 0.95,
+        opacity: 1,
         lineCap: 'round',
         lineJoin: 'round',
         interactive: false,
-      }).addTo(group);
+      };
+
+      // Cache completed chunks of <= 48 segments so each animation frame updates only the active partial chunk.
+      const totalChunks = Math.ceil(timeline.segments.length / CHUNK_SEGMENTS);
+      const completedChunkLayers: Array<L.Polyline | null> = new Array<L.Polyline | null>(
+        totalChunks,
+      ).fill(null);
+      let visibleCompletedChunks = 0;
+
+      const getOrCreateChunkLayer = (chunkIdx: number): L.Polyline => {
+        let layer = completedChunkLayers[chunkIdx];
+        if (!layer) {
+          const startVertex = chunkIdx * CHUNK_SEGMENTS;
+          const endVertex = Math.min((chunkIdx + 1) * CHUNK_SEGMENTS, allLatLngs.length - 1);
+          layer = L.polyline(allLatLngs.slice(startVertex, endVertex + 1), travelledStyle);
+          completedChunkLayers[chunkIdx] = layer;
+        }
+        return layer;
+      };
+
+      const activeChunkLine = L.polyline([], travelledStyle).addTo(group);
 
       const playheadMarker = L.marker([initialSample.lat, initialSample.lng], {
-        icon: buildPlayheadIcon(
-          formatPlaybackTime(initialSample.timeMs, timeline.spansMultipleDays),
-        ),
+        icon: buildPlayheadIcon(initialTimeLabel),
         zIndexOffset: 1_100,
         interactive: false,
       }).addTo(group);
@@ -141,20 +163,46 @@ export function HistoryTrailLayer({
       let stepTimer: ReturnType<typeof setTimeout> | null = null;
       let lastFrameTs = 0;
       let lastUiSyncTs = 0;
+      let cachedHeadEl: HTMLElement | null = null;
+      let lastFormattedTime = initialTimeLabel;
 
       const renderAt = (ms: number) => {
-        const sample = samplePlaybackTimeline(timeline, ms);
-        travelledLine.setLatLngs(sample.travelledLatLngs);
-        remainingLine.setLatLngs(sample.remainingLatLngs);
+        const sample = samplePlaybackState(timeline, ms);
+        const targetChunk = Math.floor(sample.segmentIndex / CHUNK_SEGMENTS);
+
+        while (visibleCompletedChunks < targetChunk) {
+          getOrCreateChunkLayer(visibleCompletedChunks).addTo(group);
+          visibleCompletedChunks++;
+        }
+        while (visibleCompletedChunks > targetChunk) {
+          visibleCompletedChunks--;
+          const layer = completedChunkLayers[visibleCompletedChunks];
+          if (layer) group.removeLayer(layer);
+        }
+
+        const chunkStartVertex = targetChunk * CHUNK_SEGMENTS;
+        const activeCoords: L.LatLng[] = [];
+        for (let i = chunkStartVertex; i <= sample.segmentIndex; i++) {
+          activeCoords.push(allLatLngs[i]!);
+        }
+        if (sample.segmentFraction > 0) {
+          activeCoords.push(L.latLng(sample.lat, sample.lng));
+        }
+        activeChunkLine.setLatLngs(activeCoords);
         playheadMarker.setLatLng([sample.lat, sample.lng]);
-        const headEl = playheadMarker
-          .getElement()
-          ?.querySelector<HTMLElement>('[data-testid="playback-head-marker"]');
-        if (headEl) {
-          headEl.dataset['playbackTime'] = formatPlaybackTime(
-            sample.timeMs,
-            timeline.spansMultipleDays,
-          );
+
+        const formattedTime = formatPlaybackTime(sample.timeMs, timeline.spansMultipleDays);
+        if (formattedTime !== lastFormattedTime) {
+          lastFormattedTime = formattedTime;
+          if (!cachedHeadEl) {
+            cachedHeadEl =
+              playheadMarker
+                .getElement()
+                ?.querySelector<HTMLElement>('[data-testid="playback-head-marker"]') ?? null;
+          }
+          if (cachedHeadEl) {
+            cachedHeadEl.dataset['playbackTime'] = formattedTime;
+          }
         }
       };
 

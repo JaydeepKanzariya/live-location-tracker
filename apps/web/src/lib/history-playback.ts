@@ -43,7 +43,7 @@ export interface PlaybackTimeline {
   compressedGaps: PlaybackSegment[];
 }
 
-export interface PlaybackSample {
+export interface PlaybackStateSample {
   lat: number;
   lng: number;
   timeMs: number;
@@ -53,6 +53,9 @@ export interface PlaybackSample {
   segmentFraction: number;
   inCompressedGap: boolean;
   compressedGapRealMs: number | null;
+}
+
+export interface PlaybackSample extends PlaybackStateSample {
   travelledLatLngs: [number, number][];
   remainingLatLngs: [number, number][];
 }
@@ -159,13 +162,13 @@ export function buildPlaybackTimeline(
 }
 
 /**
- * Samples the interpolated position, timestamp, and travelled/remaining polyline split
- * at a given playback timeline offset (ms).
+ * Zero-allocation binary search sample of the interpolated playhead position and metadata
+ * at a given playback timeline offset (ms). Used on every animation frame and UI tick.
  */
-export function samplePlaybackTimeline(
+export function samplePlaybackState(
   timeline: PlaybackTimeline,
   rawPlaybackMs: number,
-): PlaybackSample {
+): PlaybackStateSample {
   const playbackMs = Math.max(0, Math.min(rawPlaybackMs, timeline.totalPlaybackMs));
   const { points, segments } = timeline;
 
@@ -197,20 +200,6 @@ export function samplePlaybackTimeline(
   const lat = startPt.lat + (endPt.lat - startPt.lat) * frac;
   const lng = startPt.lng + (endPt.lng - startPt.lng) * frac;
   const timeMs = Math.round(startPt.timeMs + (endPt.timeMs - startPt.timeMs) * frac);
-
-  const travelledLatLngs: [number, number][] = [];
-  for (let i = 0; i <= segIndex; i++) {
-    travelledLatLngs.push([points[i]!.lat, points[i]!.lng]);
-  }
-  if (frac > 0) {
-    travelledLatLngs.push([lat, lng]);
-  }
-
-  const remainingLatLngs: [number, number][] = [[lat, lng]];
-  for (let i = segIndex + 1; i < points.length; i++) {
-    remainingLatLngs.push([points[i]!.lat, points[i]!.lng]);
-  }
-
   const pointIndex = frac >= 0.999 ? segIndex + 1 : segIndex;
 
   return {
@@ -223,6 +212,35 @@ export function samplePlaybackTimeline(
     segmentFraction: frac,
     inCompressedGap: seg.compressed && frac > 0 && frac < 1,
     compressedGapRealMs: seg.compressed ? seg.realDurationMs : null,
+  };
+}
+
+/**
+ * Samples the interpolated position, timestamp, and travelled/remaining polyline split
+ * at a given playback timeline offset (ms).
+ */
+export function samplePlaybackTimeline(
+  timeline: PlaybackTimeline,
+  rawPlaybackMs: number,
+): PlaybackSample {
+  const state = samplePlaybackState(timeline, rawPlaybackMs);
+  const { points } = timeline;
+
+  const travelledLatLngs: [number, number][] = [];
+  for (let i = 0; i <= state.segmentIndex; i++) {
+    travelledLatLngs.push([points[i]!.lat, points[i]!.lng]);
+  }
+  if (state.segmentFraction > 0) {
+    travelledLatLngs.push([state.lat, state.lng]);
+  }
+
+  const remainingLatLngs: [number, number][] = [[state.lat, state.lng]];
+  for (let i = state.segmentIndex + 1; i < points.length; i++) {
+    remainingLatLngs.push([points[i]!.lat, points[i]!.lng]);
+  }
+
+  return {
+    ...state,
     travelledLatLngs,
     remainingLatLngs,
   };
@@ -271,29 +289,29 @@ export function trailSpansMultipleDays(startTimeMs: number, endTimeMs: number): 
   );
 }
 
+const TIME_ONLY_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+const DATE_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
 /**
  * Formats a playback timestamp in local time.
  * Single-day trails stay time-only ("14:32:05"); multi-day trails include the short date
  * ("Dec 7, 14:32:05") so 7d windows clearly show which day the playhead is on.
  */
 export function formatPlaybackTime(timeMs: number, includeDate = false): string {
-  const date = new Date(timeMs);
-  if (includeDate) {
-    return date.toLocaleString([], {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-  }
-  return date.toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
+  return includeDate ? DATE_TIME_FORMATTER.format(timeMs) : TIME_ONLY_FORMATTER.format(timeMs);
 }
 
 export function formatDurationCompact(ms: number): string {

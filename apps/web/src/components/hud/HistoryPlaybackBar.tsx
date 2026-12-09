@@ -3,7 +3,7 @@ import { useCallback, useRef } from 'react';
 import {
   formatDurationCompact,
   formatPlaybackTime,
-  samplePlaybackTimeline,
+  samplePlaybackState,
   stepPlaybackPoint,
   type PlaybackTimeline,
 } from '../../lib/history-playback.js';
@@ -38,7 +38,7 @@ export default function HistoryPlaybackBar({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
-  const sample = samplePlaybackTimeline(timeline, progressMs);
+  const sample = samplePlaybackState(timeline, progressMs);
   const progressPct =
     timeline.totalPlaybackMs > 0
       ? Math.max(0, Math.min(100, (progressMs / timeline.totalPlaybackMs) * 100))
