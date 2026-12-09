@@ -22,6 +22,7 @@
   --ok: #3dd68c;
   --warn: #f5a524;
   --bad: #f0524f;
+  --bad-ink: #ffffff;
 
   --glass-bg: rgb(16 18 21 / 0.72);
   --glass-ring: rgb(255 255 255 / 0.11);
@@ -63,6 +64,7 @@
   --ok: #15803d;
   --warn: #b45309;
   --bad: #b91c1c;
+  --bad-ink: #ffffff;
 
   --glass-bg: rgb(255 255 255 / 0.84);
   --glass-ring: rgb(20 21 26 / 0.11);
@@ -94,6 +96,7 @@
   --ok: #3dd68c;
   --warn: #f5a524;
   --bad: #f0524f;
+  --bad-ink: #ffffff;
 
   --glass-bg: rgb(16 18 21 / 0.72);
   --glass-ring: rgb(255 255 255 / 0.11);
@@ -136,10 +139,15 @@ body,
   font-family: var(--font-serif);
 }
 
-/* Visible 2 px accent focus ring on every interactive control (DESIGN.md §11) */
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+/* Visible 2 px accent focus ring on every interactive control (DESIGN.md §11).
+ * Layered in `@layer base` so utility `outline-none` on Radix/Vaul container shells
+ * (which receive programmatic focus on mount) is respected without removing focus rings
+ * on buttons, links, inputs, switches, or sliders. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 /* ============================================================================
@@ -153,6 +161,8 @@ body,
     backdrop-filter: blur(20px) saturate(140%);
     -webkit-backdrop-filter: blur(20px) saturate(140%);
     box-shadow:
+      inset 0 1px 0 var(--specular),
+      inset 0 -1px 0 var(--rim-shade),
       0 0 0 1px var(--glass-ring),
       var(--glass-shadow);
     color: var(--text);
@@ -449,11 +459,15 @@ body,
     animation: signal-login-pipe-packet-2 3.6s linear infinite;
   }
 
-  /* Pause continuous login animations while the browser tab is hidden */
+  /* Pause continuous animations (login & live map) while the browser tab is hidden */
   [data-tab-hidden='true'] .signal-login-cta,
   [data-tab-hidden='true'] .signal-login-cta::after,
   [data-tab-hidden='true'] .signal-login-pipe-node::after,
-  [data-tab-hidden='true'] .signal-login-pipe-packet {
+  [data-tab-hidden='true'] .signal-login-pipe-packet,
+  [data-tab-hidden='true'] .signal-dot-breathe,
+  [data-tab-hidden='true'] .signal-radar-ring,
+  [data-tab-hidden='true'] .signal-shimmer,
+  [data-tab-hidden='true'] .signal-echo-pulse {
     animation-play-state: paused !important;
   }
 }
@@ -564,7 +578,11 @@ body,
   align-items: center;
   justify-content: center;
   border: 2px solid var(--bg);
-  box-shadow: 0 4px 16px rgb(var(--accent-rgb) / 0.45);
+  box-shadow:
+    inset 0 1.5px 0 var(--specular),
+    inset 0 -1px 0 var(--rim-shade),
+    0 2px 4px var(--rim-shade),
+    0 8px 18px -4px rgb(var(--accent-rgb) / 0.48);
   position: relative;
   z-index: 2;
 }
@@ -621,7 +639,11 @@ body,
   align-items: center;
   justify-content: center;
   border: 2px solid var(--peer-color, var(--border-2));
-  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+  box-shadow:
+    inset 0 1.5px 0 var(--specular),
+    inset 0 -1px 0 var(--rim-shade),
+    0 2px 4px var(--rim-shade),
+    0 8px 16px -4px var(--rim-shade);
   position: relative;
   z-index: 2;
 }
@@ -690,8 +712,34 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 0.45);
+  box-shadow:
+    inset 0 1.5px 0 var(--specular),
+    inset 0 -1px 0 var(--rim-shade),
+    0 2px 4px var(--rim-shade),
+    0 8px 18px -4px var(--rim-shade);
   animation: signal-marker-enter var(--dur-base) var(--ease-out) both;
+}
+
+/* History playback playhead marker & compressed-gap slider segments */
+.signal-playback-head {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2.5px solid var(--bg);
+  box-shadow:
+    0 0 0 4px rgb(var(--accent-rgb) / 0.28),
+    0 4px 12px var(--rim-shade);
+}
+
+.signal-playback-gap-marker {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 75%, transparent) 0 2px,
+    transparent 2px 4px
+  );
+  border-left: 1px solid var(--warn);
+  border-right: 1px solid var(--warn);
 }
 
 /* Breathing connection dot (2 s ease-in-out opacity .5 <-> 1) */
@@ -707,6 +755,23 @@ body,
 
 .signal-dot-breathe {
   animation: signal-dot-breathe 2s ease-in-out infinite;
+}
+
+/* Brief Kafka echo confirmation pulse on the latency pill (static under reduced motion) */
+@keyframes signal-echo-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.signal-echo-pulse {
+  animation: signal-echo-pulse 650ms var(--ease-out) 1;
 }
 
 @keyframes signal-enter-up {
@@ -883,7 +948,8 @@ body,
 
   .signal-radar-ring,
   .signal-dot-breathe,
-  .signal-shimmer {
+  .signal-shimmer,
+  .signal-echo-pulse {
     animation: none !important;
   }
 

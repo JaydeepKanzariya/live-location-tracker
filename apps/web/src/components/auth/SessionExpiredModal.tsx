@@ -22,7 +22,7 @@ export function SessionExpiredModal({ open }: SessionExpiredModalProps) {
           data-testid="session-expired-modal"
           onEscapeKeyDown={(e) => e.preventDefault()}
           onPointerDownOutside={(e) => e.preventDefault()}
-          className="signal-solid signal-noise fixed top-1/2 left-1/2 z-[910] w-[calc(100vw-32px)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-6"
+          className="signal-solid signal-noise fixed top-1/2 left-1/2 z-[910] w-[calc(100vw-32px)] max-w-[400px] -translate-x-1/2 -translate-y-1/2 rounded-2xl p-6 outline-none"
         >
           <div className="flex items-start gap-3">
             <div

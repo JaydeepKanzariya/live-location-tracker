@@ -8,6 +8,7 @@ import {
   Info,
   MapPin,
   Navigation,
+  Play,
   Route,
   Terminal,
   Trash2,
@@ -15,7 +16,11 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import type { HistoryFeature } from '../../api/history.js';
+import {
+  DEFAULT_HISTORY_LIMIT,
+  type HistoryFeature,
+  type HistoryWindowSpec,
+} from '../../api/history.js';
 import type { GeoPermissionState } from '../../hooks/useGeolocationStream.js';
 import {
   formatAccuracy,
@@ -31,6 +36,7 @@ import { useUiStore } from '../../store/useUiStore.js';
 
 export interface PresencePanelContentProps {
   user: SessionUser;
+  isPhone?: boolean;
   permission: GeoPermissionState;
   showPromptExplainer: boolean;
   onConfirmPrompt: () => void;
@@ -39,9 +45,14 @@ export interface PresencePanelContentProps {
   onFlyToPeer: (userId: string, lat: number, lng: number) => void;
   onCenterOnSelf: () => void;
   historyVisible: boolean;
+  historyWindow: HistoryWindowSpec;
+  onChangeHistoryWindow: (windowSpec: HistoryWindowSpec) => void;
   historyLoading: boolean;
   historyError: boolean;
   historyData: HistoryFeature | undefined;
+  onOpenPlayback: () => void;
+  playbackOpen: boolean;
+  mobilePlaybackSlot?: React.ReactNode;
   onEraseHistory: () => void;
   erasingHistory: boolean;
   simulatorEnabled: boolean;
@@ -49,6 +60,7 @@ export interface PresencePanelContentProps {
 
 export function PresencePanelContent({
   user,
+  isPhone = false,
   permission,
   showPromptExplainer,
   onConfirmPrompt,
@@ -57,9 +69,14 @@ export function PresencePanelContent({
   onFlyToPeer,
   onCenterOnSelf,
   historyVisible,
+  historyWindow,
+  onChangeHistoryWindow,
   historyLoading,
   historyError,
   historyData,
+  onOpenPlayback,
+  playbackOpen,
+  mobilePlaybackSlot,
   onEraseHistory,
   erasingHistory,
   simulatorEnabled,
@@ -73,6 +90,8 @@ export function PresencePanelContent({
   const selectedUserId = useUiStore((s) => s.selectedUserId);
   const eventLogOpen = useUiStore((s) => s.eventLogOpen);
   const setEventLogOpen = useUiStore((s) => s.setEventLogOpen);
+  const permissionCardDismissed = useUiStore((s) => s.permissionCardDismissed);
+  const setPermissionCardDismissed = useUiStore((s) => s.setPermissionCardDismissed);
   const [confirmErase, setConfirmErase] = useState(false);
 
   // Tick every second so freshness labels ("2s ago") stay live
@@ -174,61 +193,104 @@ export function PresencePanelContent({
         </section>
       )}
 
-      {/* Permission denied inline recovery card (peers remain visible read-only) */}
-      {permission === 'denied' && (
-        <section
-          role="alert"
-          data-testid="permission-denied-card"
-          className="rounded-[12px] p-3.5"
-          style={{
-            backgroundColor: 'color-mix(in srgb, var(--warn) 12%, var(--surface-2))',
-            border: '1px solid color-mix(in srgb, var(--warn) 40%, var(--border))',
-          }}
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle
-              size={18}
-              strokeWidth={1.5}
-              className="mt-0.5 shrink-0"
-              style={{ color: 'var(--warn)' }}
-              aria-hidden="true"
-            />
-            <div className="min-w-0 flex-1">
-              <p className="m-0 text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
-                Location access is blocked
-              </p>
-              <p className="mt-1 mb-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                You can still watch other live users in read-only mode. To broadcast your own
-                position:
-              </p>
-              <ol
-                className="mt-2 mb-0 list-decimal pl-4 text-[12px] leading-relaxed"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <li>Click the site settings icon beside the address bar.</li>
-                <li>Change Location permission to Allow (Chrome / Edge / Safari / Firefox).</li>
-                <li>Reload the page or toggle Share live location again.</li>
-              </ol>
-              {simulatorEnabled && (
-                <button
-                  type="button"
-                  data-testid="denied-use-simulator"
-                  onClick={onUseSimulator}
-                  className="signal-pressable mt-3 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-medium"
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    border: '1px solid var(--border-2)',
-                    color: 'var(--text)',
-                  }}
+      {/* Permission denied inline recovery card — collapsible so it never covers the map permanently */}
+      {permission === 'denied' &&
+        (permissionCardDismissed ? (
+          <button
+            type="button"
+            data-testid="expand-permission-denied"
+            onClick={() => setPermissionCardDismissed(false)}
+            className="signal-pressable flex w-full cursor-pointer items-center justify-between gap-2 rounded-[12px] px-3 py-2.5 text-left"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--warn) 12%, var(--surface-2))',
+              border: '1px solid color-mix(in srgb, var(--warn) 40%, var(--border))',
+              color: 'var(--text)',
+            }}
+          >
+            <span className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
+              <AlertTriangle
+                size={15}
+                strokeWidth={1.5}
+                className="shrink-0"
+                style={{ color: 'var(--warn)' }}
+                aria-hidden="true"
+              />
+              <span className="truncate">Location access is blocked</span>
+            </span>
+            <span className="shrink-0 text-[11px] font-medium" style={{ color: 'var(--warn)' }}>
+              Show help
+            </span>
+          </button>
+        ) : (
+          <section
+            role="alert"
+            data-testid="permission-denied-card"
+            className="rounded-[12px] p-3.5"
+            style={{
+              backgroundColor: 'color-mix(in srgb, var(--warn) 12%, var(--surface-2))',
+              border: '1px solid color-mix(in srgb, var(--warn) 40%, var(--border))',
+            }}
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle
+                size={18}
+                strokeWidth={1.5}
+                className="mt-0.5 shrink-0"
+                style={{ color: 'var(--warn)' }}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="m-0 text-[13px] font-semibold" style={{ color: 'var(--text)' }}>
+                    Location access is blocked
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="collapse-permission-denied"
+                    aria-label="Hide location permission help"
+                    onClick={() => setPermissionCardDismissed(true)}
+                    className="signal-pressable shrink-0 cursor-pointer rounded-[8px] px-2 py-0.5 text-[11px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    Hide
+                  </button>
+                </div>
+                <p className="mt-1 mb-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
+                  You can still watch other live users in read-only mode. To broadcast your own
+                  position:
+                </p>
+                <ol
+                  className="mt-2 mb-0 list-decimal pl-4 text-[12px] leading-relaxed"
+                  style={{ color: 'var(--text-muted)' }}
                 >
-                  <Route size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Use simulator</span>
-                </button>
-              )}
+                  <li>Click the site settings icon beside the address bar.</li>
+                  <li>Change Location permission to Allow (Chrome / Edge / Safari / Firefox).</li>
+                  <li>Reload the page or toggle Share live location again.</li>
+                </ol>
+                {simulatorEnabled && (
+                  <button
+                    type="button"
+                    data-testid="denied-use-simulator"
+                    onClick={onUseSimulator}
+                    className="signal-pressable mt-3 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[12px] font-medium"
+                    style={{
+                      backgroundColor: 'var(--surface)',
+                      border: '1px solid var(--border-2)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <Route size={14} strokeWidth={1.5} aria-hidden="true" />
+                    <span>Use simulator</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        </section>
-      )}
+          </section>
+        ))}
 
       {/* Position unavailable / timeout inline warning */}
       {(permission === 'unavailable' || permission === 'timeout') && (
@@ -362,7 +424,9 @@ export function PresencePanelContent({
                 type="button"
                 aria-label="Copy your coordinates"
                 onClick={() => copyText(selfCoords, 'Coordinates copied')}
-                className="signal-pressable flex h-7 items-center gap-1 rounded-[8px] px-2 text-[11px] font-medium"
+                className={`signal-pressable flex items-center gap-1 rounded-[8px] px-2.5 text-[11px] font-medium ${
+                  isPhone ? 'min-h-[44px]' : 'h-7'
+                }`}
                 style={{
                   backgroundColor: 'var(--surface)',
                   border: '1px solid var(--border)',
@@ -428,7 +492,9 @@ export function PresencePanelContent({
               type="button"
               onClick={() =>
                 copyText(
-                  `${window.location.origin} — sign in as bob / bob in a second window`,
+                  import.meta.env.DEV
+                    ? `${window.location.origin} — sign in as bob / bob in a second window`
+                    : `${window.location.origin} — open a second window and sign in as another user`,
                   'Login hint copied',
                 )
               }
@@ -537,7 +603,9 @@ export function PresencePanelContent({
                         type="button"
                         aria-label={`Copy coordinates for ${entry.displayName}`}
                         onClick={() => copyText(coords, 'Coordinates copied')}
-                        className="signal-pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
+                        className={`signal-pressable flex shrink-0 items-center justify-center rounded-[8px] ${
+                          isPhone ? 'h-11 w-11' : 'h-8 w-8'
+                        }`}
                         style={{
                           backgroundColor: 'var(--surface-2)',
                           border: '1px solid var(--border)',
@@ -550,7 +618,9 @@ export function PresencePanelContent({
                         type="button"
                         aria-label={`Fly to ${entry.displayName}`}
                         onClick={() => onFlyToPeer(entry.userId, entry.lat, entry.lng)}
-                        className="signal-pressable flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
+                        className={`signal-pressable flex shrink-0 items-center justify-center rounded-[8px] ${
+                          isPhone ? 'h-11 w-11' : 'h-8 w-8'
+                        }`}
                         style={{
                           backgroundColor: 'var(--surface-2)',
                           border: '1px solid var(--border)',
@@ -591,7 +661,7 @@ export function PresencePanelContent({
                 className="m-0 text-[11px] font-semibold uppercase tracking-[0.06em]"
                 style={{ color: 'var(--text-muted)' }}
               >
-                My history (30m)
+                My history ({historyWindow})
               </h2>
             </div>
             {historyData && (
@@ -602,6 +672,35 @@ export function PresencePanelContent({
                 {historyData.properties.count} pt{historyData.properties.count === 1 ? '' : 's'}
               </span>
             )}
+          </div>
+
+          {/* Window selector using existing GET /api/locations/history?window=30m|2h|7d */}
+          <div
+            className="mt-2 inline-flex rounded-[8px] p-0.5"
+            style={{ backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}
+            role="group"
+            aria-label="History time window"
+          >
+            {(['30m', '2h', '7d'] as const).map((win) => {
+              const active = historyWindow === win;
+              return (
+                <button
+                  key={win}
+                  type="button"
+                  data-testid={`history-window-${win}`}
+                  aria-pressed={active}
+                  onClick={() => onChangeHistoryWindow(win)}
+                  className="font-mono-tabular signal-pressable cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-medium"
+                  style={{
+                    backgroundColor: active ? 'var(--accent)' : 'transparent',
+                    color: active ? 'var(--accent-ink)' : 'var(--text-muted)',
+                    border: 'none',
+                  }}
+                >
+                  {win}
+                </button>
+              );
+            })}
           </div>
 
           {historyLoading ? (
@@ -616,7 +715,7 @@ export function PresencePanelContent({
           ) : !historyData || historyData.properties.count === 0 ? (
             <div data-testid="history-empty-state" className="mt-2">
               <p className="m-0 text-[12px] font-medium" style={{ color: 'var(--text)' }}>
-                No stored points in the last 30 min.
+                No stored points in the last {historyWindow}.
               </p>
               <p className="mt-1 mb-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
                 Downsampling keeps roughly 1 point per 10 m moved or 30 s elapsed.
@@ -626,11 +725,40 @@ export function PresencePanelContent({
             <div data-testid="history-data-state" className="mt-2">
               <p className="m-0 text-[12px]" style={{ color: 'var(--text-muted)' }}>
                 {historyData.properties.count === 1
-                  ? '1 stored point found (at least 2 points are needed to draw a dashed trail).'
+                  ? '1 stored point found (at least 2 points are needed to draw or replay a trail).'
                   : `Drawing ${historyData.properties.count} downsampled points from TimescaleDB.`}
               </p>
 
-              <div className="mt-2.5">
+              {historyData.properties.count >= DEFAULT_HISTORY_LIMIT && (
+                <p
+                  className="font-mono-tabular mt-1 mb-0 text-[11px]"
+                  style={{ color: 'var(--warn)' }}
+                >
+                  Showing the most recent {DEFAULT_HISTORY_LIMIT.toLocaleString()} points.
+                </p>
+              )}
+
+              {/* Mobile playback bar renders inline inside the bottom sheet */}
+              {mobilePlaybackSlot}
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                {historyData.properties.count >= 2 && !playbackOpen && (
+                  <button
+                    type="button"
+                    data-testid="open-history-playback"
+                    onClick={onOpenPlayback}
+                    className="signal-pressable inline-flex items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: 'var(--accent)',
+                      color: 'var(--accent-ink)',
+                      border: 'none',
+                    }}
+                  >
+                    <Play size={11} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Play history</span>
+                  </button>
+                )}
+
                 {!confirmErase ? (
                   <button
                     type="button"
@@ -657,7 +785,7 @@ export function PresencePanelContent({
                       className="signal-pressable rounded-[8px] px-2.5 py-1 text-[11px] font-semibold"
                       style={{
                         backgroundColor: 'var(--bad)',
-                        color: '#ffffff',
+                        color: 'var(--bad-ink)',
                       }}
                     >
                       {erasingHistory ? 'Erasing…' : 'Confirm erase'}

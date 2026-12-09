@@ -1,7 +1,22 @@
 import type { SessionUser } from '@llt/contracts';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Command } from 'cmdk';
-import { Crosshair, History, Moon, Radio, Route, Search, Sun, User } from 'lucide-react';
+import {
+  Clock,
+  Crosshair,
+  History,
+  Moon,
+  Play,
+  Radio,
+  Route,
+  Search,
+  Sparkles,
+  Sun,
+  User,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { parsePaletteCommand, type PalettePeerCandidate } from '../../lib/palette-commands.js';
+import { usePlaybackStore } from '../../store/usePlaybackStore.js';
 import { usePresenceStore } from '../../store/usePresenceStore.js';
 import { useUiStore } from '../../store/useUiStore.js';
 
@@ -11,9 +26,11 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   simulatorEnabled: boolean;
   onFlyToPeer: (userId: string, lat: number, lng: number) => void;
+  onShowIdlePeers: (idlePeers: PalettePeerCandidate[]) => void;
   onRecenter: () => void;
   onToggleSharing: () => void;
   onToggleHistory: () => void;
+  onPlayHistory: () => void;
   onToggleTheme: () => void;
   onToggleSimulator: () => void;
 }
@@ -24,24 +41,65 @@ export default function CommandPalette({
   onOpenChange,
   simulatorEnabled,
   onFlyToPeer,
+  onShowIdlePeers,
   onRecenter,
   onToggleSharing,
   onToggleHistory,
+  onPlayHistory,
   onToggleTheme,
   onToggleSimulator,
 }: CommandPaletteProps) {
+  const [query, setQuery] = useState('');
   const peers = usePresenceStore((s) => s.peers);
   const isSharing = usePresenceStore((s) => s.isSharing);
   const selfLocal = usePresenceStore((s) => s.selfLocal);
   const theme = useUiStore((s) => s.theme);
   const historyVisible = useUiStore((s) => s.historyVisible);
   const simulatorActive = useUiStore((s) => s.simulatorActive);
+  const playbackStatus = usePlaybackStore((s) => s.status);
 
   const otherPeers = Object.values(peers).filter((p) => p.entry.userId !== user.sub);
+  const candidates: PalettePeerCandidate[] = useMemo(
+    () =>
+      otherPeers.map((p) => ({
+        userId: p.entry.userId,
+        displayName: p.entry.displayName,
+        lat: p.entry.lat,
+        lng: p.entry.lng,
+        isStale: p.isStale,
+      })),
+    [otherPeers],
+  );
+
+  const parsedCommand = useMemo(() => parsePaletteCommand(query, candidates), [query, candidates]);
 
   const run = (fn: () => void) => {
+    setQuery('');
     onOpenChange(false);
     fn();
+  };
+
+  const runParsedCommand = () => {
+    if (!parsedCommand) return;
+    switch (parsedCommand.kind) {
+      case 'fly_to_peer':
+        run(() =>
+          onFlyToPeer(parsedCommand.peer.userId, parsedCommand.peer.lat, parsedCommand.peer.lng),
+        );
+        break;
+      case 'show_idle':
+        run(() => onShowIdlePeers(parsedCommand.idlePeers));
+        break;
+      case 'follow_me':
+        run(onRecenter);
+        break;
+      case 'toggle_history':
+        run(onToggleHistory);
+        break;
+      case 'play_history':
+        run(onPlayHistory);
+        break;
+    }
   };
 
   return (
@@ -54,7 +112,7 @@ export default function CommandPalette({
         <Dialog.Content
           data-testid="command-palette"
           aria-label="Command palette"
-          className="signal-solid signal-noise fixed top-[18%] left-1/2 z-[810] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 overflow-hidden rounded-2xl p-0"
+          className="signal-solid signal-noise fixed top-[18%] left-1/2 z-[810] w-[calc(100vw-32px)] max-w-[480px] -translate-x-1/2 overflow-hidden rounded-2xl p-0 outline-none"
         >
           <Dialog.Title className="sr-only">Command palette</Dialog.Title>
           <Dialog.Description className="sr-only">
@@ -73,8 +131,10 @@ export default function CommandPalette({
               />
               <Command.Input
                 autoFocus
-                placeholder="Jump to a user or run a command…"
-                className="w-full bg-transparent text-[14px] outline-none"
+                value={query}
+                onValueChange={setQuery}
+                placeholder='Try "fly to bob", "show idle", "follow me", "play history"…'
+                className="w-full rounded-[6px] bg-transparent px-1 py-0.5 text-[14px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
                 style={{ color: 'var(--text)', border: 'none' }}
               />
             </div>
@@ -86,6 +146,46 @@ export default function CommandPalette({
               >
                 No matching users or actions.
               </Command.Empty>
+
+              {parsedCommand && (
+                <Command.Group
+                  heading="Quick command"
+                  className="px-1 py-1 text-[11px] font-semibold uppercase tracking-[0.06em] [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[var(--text-muted)]"
+                >
+                  <Command.Item
+                    value={query}
+                    onSelect={runParsedCommand}
+                    data-testid="palette-parsed-command"
+                    className="flex cursor-pointer items-center justify-between rounded-[10px] px-2.5 py-2 text-[13px] font-medium normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                    style={{ color: 'var(--text)' }}
+                  >
+                    <span className="flex items-center gap-2">
+                      {parsedCommand.kind === 'show_idle' ? (
+                        <Clock
+                          size={15}
+                          strokeWidth={1.5}
+                          style={{ color: 'var(--warn)' }}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Sparkles
+                          size={15}
+                          strokeWidth={1.5}
+                          style={{ color: 'var(--accent)' }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{parsedCommand.label}</span>
+                    </span>
+                    <span
+                      className="font-mono-tabular text-[11px]"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      Enter
+                    </span>
+                  </Command.Item>
+                </Command.Group>
+              )}
 
               {otherPeers.length > 0 && (
                 <Command.Group
@@ -148,6 +248,17 @@ export default function CommandPalette({
                 >
                   <History size={15} strokeWidth={1.5} aria-hidden="true" />
                   <span>{historyVisible ? 'Hide my history trail' : 'Show my history trail'}</span>
+                </Command.Item>
+
+                <Command.Item
+                  onSelect={() => run(onPlayHistory)}
+                  className="flex cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-2 text-[13px] font-normal normal-case tracking-normal aria-selected:bg-[var(--surface-2)]"
+                  style={{ color: 'var(--text)' }}
+                >
+                  <Play size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    {playbackStatus === 'playing' ? 'Pause history playback' : 'Play history'}
+                  </span>
                 </Command.Item>
 
                 <Command.Item
