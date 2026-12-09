@@ -22,6 +22,7 @@
   --ok: #3dd68c;
   --warn: #f5a524;
   --bad: #f0524f;
+  --bad-ink: #ffffff;
 
   --glass-bg: rgb(16 18 21 / 0.72);
   --glass-ring: rgb(255 255 255 / 0.11);
@@ -63,6 +64,7 @@
   --ok: #15803d;
   --warn: #b45309;
   --bad: #b91c1c;
+  --bad-ink: #ffffff;
 
   --glass-bg: rgb(255 255 255 / 0.84);
   --glass-ring: rgb(20 21 26 / 0.11);
@@ -94,6 +96,7 @@
   --ok: #3dd68c;
   --warn: #f5a524;
   --bad: #f0524f;
+  --bad-ink: #ffffff;
 
   --glass-bg: rgb(16 18 21 / 0.72);
   --glass-ring: rgb(255 255 255 / 0.11);

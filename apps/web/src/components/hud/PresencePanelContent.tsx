@@ -495,7 +495,9 @@ export function PresencePanelContent({
               type="button"
               onClick={() =>
                 copyText(
-                  `${window.location.origin} — sign in as bob / bob in a second window`,
+                  import.meta.env.DEV
+                    ? `${window.location.origin} — sign in as bob / bob in a second window`
+                    : `${window.location.origin} — open a second window and sign in as another user`,
                   'Login hint copied',
                 )
               }
@@ -786,7 +788,7 @@ export function PresencePanelContent({
                       className="signal-pressable rounded-[8px] px-2.5 py-1 text-[11px] font-semibold"
                       style={{
                         backgroundColor: 'var(--bad)',
-                        color: '#ffffff',
+                        color: 'var(--bad-ink)',
                       }}
                     >
                       {erasingHistory ? 'Erasing…' : 'Confirm erase'}
