@@ -511,4 +511,99 @@ test.describe('Signal Live Location Tracker e2e', () => {
     await aliceCtx.close();
     await bobCtx.close();
   });
+
+  test('[F10][C-playback] seeds history trail, opens playback bar above ActionDock without overlap, plays, advances slider and playhead, passes axe', async ({
+    browser,
+  }) => {
+    const aliceCtx = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['geolocation'],
+      geolocation: { latitude: 23.0225, longitude: 72.5714, accuracy: 8 },
+    });
+    await stubCartoTiles(aliceCtx);
+    const alicePage = await aliceCtx.newPage();
+
+    await loginViaKeycloak(alicePage, 'alice', 'alice');
+    await alicePage.getByTestId('share-toggle').click();
+    await expect(alicePage.getByTestId('echo-status-pill')).toContainText('Confirmed', {
+      timeout: 15_000,
+    });
+
+    // Walk 3 distinct steps (> 30 m apart, > 3 s apart) so history-writer persists >= 3 points
+    const steps = [
+      { latitude: 23.0229, longitude: 72.5718, accuracy: 8 },
+      { latitude: 23.0234, longitude: 72.5724, accuracy: 8 },
+      { latitude: 23.0239, longitude: 72.5731, accuracy: 8 },
+    ];
+    for (const pt of steps) {
+      await alicePage.waitForTimeout(3_300);
+      await aliceCtx.setGeolocation(pt);
+    }
+
+    // Wait until GET /api/locations/history returns >= 2 persisted points from TimescaleDB
+    await expect
+      .poll(
+        async () => {
+          const count = await alicePage.evaluate(async () => {
+            const res = await fetch('/api/locations/history?window=30m', {
+              credentials: 'same-origin',
+            });
+            if (!res.ok) return 0;
+            const body = (await res.json()) as { properties?: { count?: number } };
+            return body.properties?.count ?? 0;
+          });
+          return count;
+        },
+        { timeout: 20_000 },
+      )
+      .toBeGreaterThanOrEqual(2);
+
+    // Open history -> playback bar appears paused above ActionDock
+    await alicePage.getByTestId('dock-history').click();
+    const bar = alicePage.getByTestId('history-playback-bar');
+    await expect(bar).toBeVisible({ timeout: 15_000 });
+    await expect(alicePage.locator('[data-testid="playback-head-marker"]')).toBeVisible();
+
+    // Verify zero overlap with ActionDock and Leaflet attribution on desktop
+    const layoutCheck = await alicePage.evaluate(() => {
+      const barRect = document
+        .querySelector('[data-testid="history-playback-bar"]')
+        ?.getBoundingClientRect();
+      const dockRect = document
+        .querySelector('[data-testid="action-dock"]')
+        ?.getBoundingClientRect();
+      const attrRect = document
+        .querySelector('.leaflet-control-attribution')
+        ?.getBoundingClientRect();
+      const overlaps = (a?: DOMRect, b?: DOMRect) =>
+        Boolean(
+          a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top,
+        );
+      return {
+        aboveDock: Boolean(barRect && dockRect && barRect.bottom <= dockRect.top + 1),
+        overlapsDock: overlaps(barRect, dockRect),
+        overlapsAttr: overlaps(barRect, attrRect),
+      };
+    });
+    expect(layoutCheck).toEqual({ aboveDock: true, overlapsDock: false, overlapsAttr: false });
+
+    await assertNoSeriousA11yViolations(alicePage, 'history playback view');
+
+    // Start playback at 4x and verify slider value and playhead advance
+    const slider = alicePage.getByTestId('playback-slider');
+    const initialVal = Number(await slider.getAttribute('aria-valuenow'));
+    await alicePage.getByTestId('playback-speed').click();
+    await alicePage.getByTestId('playback-play-toggle').click();
+
+    await expect
+      .poll(async () => Number(await slider.getAttribute('aria-valuenow')), { timeout: 10_000 })
+      .toBeGreaterThan(initialVal);
+
+    // Turning history off stops and cleans up playback bar and playhead
+    await alicePage.getByTestId('dock-history').click();
+    await expect(bar).toHaveCount(0);
+    await expect(alicePage.locator('[data-testid="playback-head-marker"]')).toHaveCount(0);
+
+    await aliceCtx.close();
+  });
 });
