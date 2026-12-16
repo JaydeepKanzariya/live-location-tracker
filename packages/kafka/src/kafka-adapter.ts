@@ -1,6 +1,8 @@
-import { CODES, KafkaJS as ConfluentKafkaJS } from '@confluentinc/kafka-javascript';
+import ConfluentKafkaPkg, { KafkaJS as ConfluentKafkaJS } from '@confluentinc/kafka-javascript';
 import { injectTraceHeaders } from '@llt/observability';
 import { Kafka as PureKafkaJS, logLevel } from 'kafkajs';
+
+const ERR_REVOKE_PARTITIONS = ConfluentKafkaPkg.CODES.ERRORS.ERR__REVOKE_PARTITIONS;
 import {
   buildDlqPublishRecord,
   type BatchHandler,
@@ -64,7 +66,7 @@ function makeConfluentRebalanceCb(
   | undefined {
   if (!onPartitionsRevoked) return undefined;
   return async (err, assignment) => {
-    if (err.code === CODES.ERRORS.ERR__REVOKE_PARTITIONS && assignment.length > 0) {
+    if (err.code === ERR_REVOKE_PARTITIONS && assignment.length > 0) {
       await onPartitionsRevoked(
         assignment.map((tp) => ({ topic: tp.topic, partition: tp.partition })),
       );

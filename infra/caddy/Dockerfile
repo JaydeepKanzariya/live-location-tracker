@@ -16,11 +16,13 @@ COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
 RUN npm ci
 COPY --from=pruner /app/out/full/ ./
+COPY --from=pruner /app/packages/tsconfig ./packages/tsconfig
 COPY tsconfig.base.json ./tsconfig.base.json
-RUN npm run build -w @llt/contracts \
+RUN ln -sfn ../../packages/tsconfig node_modules/@llt/tsconfig \
+  && npm run build -w @llt/contracts \
   && npm run build -w @llt/web
 
-FROM caddy:2.9.1-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f AS runner
+FROM caddy:2.9.1-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0 AS runner
 ARG OCI_SOURCE=https://github.com/JaydeepKanzariya/live-location-tracker
 ARG OCI_REVISION=unknown
 LABEL org.opencontainers.image.source="${OCI_SOURCE}" \

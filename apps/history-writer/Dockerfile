@@ -14,8 +14,10 @@ COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
 RUN npm ci
 COPY --from=pruner /app/out/full/ ./
+COPY --from=pruner /app/packages/tsconfig ./packages/tsconfig
 COPY tsconfig.base.json ./tsconfig.base.json
-RUN npm run build -w @llt/contracts \
+RUN ln -sfn ../../packages/tsconfig node_modules/@llt/tsconfig \
+  && npm run build -w @llt/contracts \
   && npm run build -w @llt/observability \
   && npm run build -w @llt/config \
   && npm run build -w @llt/kafka \
@@ -26,6 +28,7 @@ WORKDIR /app
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
 RUN npm ci --omit=dev \
+  && rm -rf node_modules/@mapbox/node-pre-gyp node_modules/@confluentinc/kafka-javascript/node_modules/tar node_modules/tar \
   && node -e "import('@confluentinc/kafka-javascript').then(() => console.log('kafka native ok'))"
 
 FROM gcr.io/distroless/nodejs22-debian12:nonroot@sha256:13593b7570658e8477de39e2f4a1dd25db2f836d68a0ba771251572d23bb4f8e AS runner
