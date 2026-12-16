@@ -285,6 +285,8 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     ...(deps.metrics ? { metrics: deps.metrics } : {}),
   });
 
+  let stopPromise: Promise<void> | null = null;
+
   return {
     app,
     io: sockets.io,
@@ -302,35 +304,42 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
      *   -> emit `server:draining` (clients know to reconnect elsewhere)
      *   -> disconnect sockets gradually over `drainMs` (no reconnect stampede)
      *   -> flush the broadcaster, leave the consumer group, close the server.
+     *
+     * Idempotent so calling `stop()` more than once never calls `RedisAdapter.close()` on
+     * an already-quit Redis client.
      */
-    async stop() {
-      draining = true;
-      sockets.stop();
-      // `.local` (#11 / rolling deploy): emit `server:draining` and disconnect sockets ONLY on
-      // THIS gateway pod so healthy peer replicas keep their connected sockets undisturbed.
-      sockets.io.local.emit('server:draining', {});
+    stop() {
+      if (stopPromise) return stopPromise;
+      stopPromise = (async () => {
+        draining = true;
+        sockets.stop();
+        // `.local` (#11 / rolling deploy): emit `server:draining` and disconnect sockets ONLY on
+        // THIS gateway pod so healthy peer replicas keep their connected sockets undisturbed.
+        sockets.io.local.emit('server:draining', {});
 
-      const drainMs = deps.drainMs ?? 10_000;
-      const open = await sockets.io.local.fetchSockets();
-      if (drainMs > 0 && open.length > 0) {
-        open.forEach((socket, i) => {
-          // (i + 1), not i: even the first socket gets a head start after `server:draining` to
-          // reconnect elsewhere. With `i` the first socket was cut off on the very next tick,
-          // so it was told to move and disconnected at the same moment.
-          const timer = setTimeout(
-            () => socket.disconnect(true),
-            ((i + 1) / open.length) * drainMs,
-          );
-          timer.unref();
-        });
-        await new Promise((resolve) => setTimeout(resolve, drainMs));
-      }
+        const drainMs = deps.drainMs ?? 10_000;
+        const open = await sockets.io.local.fetchSockets();
+        if (drainMs > 0 && open.length > 0) {
+          open.forEach((socket, i) => {
+            // (i + 1), not i: even the first socket gets a head start after `server:draining` to
+            // reconnect elsewhere. With `i` the first socket was cut off on the very next tick,
+            // so it was told to move and disconnected at the same moment.
+            const timer = setTimeout(
+              () => socket.disconnect(true),
+              ((i + 1) / open.length) * drainMs,
+            );
+            timer.unref();
+          });
+          await new Promise((resolve) => setTimeout(resolve, drainMs));
+        }
 
-      await broadcaster.stop();
-      await sockets.io.close(); // also closes the underlying http server
-      await app.close().catch(() => undefined);
-      if (adapterPubClient) await adapterPubClient.quit().catch(() => undefined);
-      if (adapterSubClient) await adapterSubClient.quit().catch(() => undefined);
+        await broadcaster.stop();
+        await sockets.io.close(); // also closes the underlying http server
+        await app.close().catch(() => undefined);
+        if (adapterPubClient) await adapterPubClient.quit().catch(() => undefined);
+        if (adapterSubClient) await adapterSubClient.quit().catch(() => undefined);
+      })();
+      return stopPromise;
     },
   };
 }
