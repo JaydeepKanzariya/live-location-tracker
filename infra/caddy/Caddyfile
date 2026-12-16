@@ -1,0 +1,121 @@
+# Production Caddyfile for Live Location Tracker v1 (§5.4, §5.11)
+#
+# Required environment variables (supplied via .env.production):
+#   APP_DOMAIN      e.g. app.example.com
+#   AUTH_DOMAIN     e.g. auth.example.com
+#   GRAFANA_DOMAIN  e.g. grafana.example.com
+#   ACME_EMAIL      email for Let's Encrypt expiry notifications
+#
+# Optional:
+#   CSP_HEADER_NAME defaults to `Content-Security-Policy` (set to
+#                   `Content-Security-Policy-Report-Only` during initial rollout check).
+
+{
+	email {$ACME_EMAIL}
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(common_security_headers) {
+	header {
+		-Server
+		Strict-Transport-Security "max-age=86400; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}
+
+{$APP_DOMAIN} {
+	import common_security_headers
+	header {
+		Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=()"
+		{$CSP_HEADER_NAME:Content-Security-Policy} "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' wss://{$APP_DOMAIN}; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://{$AUTH_DOMAIN}; object-src 'none'"
+	}
+
+	# Internal observability & liveness detail are never reachable through Caddy (§5.4).
+	@blocked path /metrics /metrics/* /healthz
+	handle @blocked {
+		respond 404
+	}
+
+	# Public readiness probe (returns 200 ready or 503 draining/not_ready).
+	handle /readyz {
+		reverse_proxy gateway-1:3000 gateway-2:3000 {
+			lb_policy round_robin
+			health_uri /readyz
+			health_interval 5s
+			health_timeout 3s
+			fail_duration 10s
+		}
+	}
+
+	# BFF auth routes, owner history REST API, and Socket.IO realtime gateway.
+	# Sticky cookie affinity keeps Socket.IO's HTTP long-polling handshake on the same gateway
+	# replica before upgrading to WebSocket (§5.11).
+	@gateway path /auth/* /api/* /socket.io/*
+	handle @gateway {
+		reverse_proxy gateway-1:3000 gateway-2:3000 {
+			lb_policy cookie llt_gw_affinity
+			health_uri /readyz
+			health_interval 5s
+			health_timeout 3s
+			fail_duration 10s
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# Static web SPA built by Vite (never served by Node).
+	handle {
+		root * /srv/web
+		encode zstd gzip
+
+		@hashed path /assets/*
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+
+		@html not path /assets/*
+		header @html Cache-Control "no-cache"
+
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$AUTH_DOMAIN} {
+	import common_security_headers
+
+	# Block Keycloak admin console publicly (owner decision A2: reach via SSH tunnel only).
+	@admin path /admin /admin/*
+	handle @admin {
+		respond "Forbidden" 403
+	}
+
+	# Keep Keycloak management/metrics endpoints off the public edge.
+	@internal path /metrics /metrics/* /health /health/*
+	handle @internal {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy keycloak:8080 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-Host {host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
+
+{$GRAFANA_DOMAIN} {
+	import common_security_headers
+	header {
+		X-Frame-Options "SAMEORIGIN"
+	}
+
+	handle {
+		reverse_proxy grafana:3000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
