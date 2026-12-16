@@ -20,6 +20,7 @@ export const BaseEnvSchema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   OTEL_SERVICE_NAME: z.string().min(1).default('live-location-tracker'),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional().default(''),
+  OTEL_SDK_DISABLED: booleanFromEnv.default(false),
 });
 
 /**
@@ -173,6 +174,7 @@ const trustProxyFromEnv = z.preprocess(
 
 const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend({
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+  METRICS_PORT: z.coerce.number().int().min(0).max(65_535).default(9464),
   APP_BASE_URL: z.url().default('http://localhost:3000'),
   CORS_ALLOWED_ORIGINS: csvList.default(['http://localhost:5173', 'http://localhost:3000']),
   // Set behind a reverse proxy (Caddy/nginx) as `true`, hop count (`1`), or trusted IP/CIDR list.
@@ -197,7 +199,13 @@ const GatewayEnvObjectSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape).extend
   // Left unset => true in development (local Keycloak is plain http), false in production.
   OIDC_ALLOW_INSECURE: booleanFromEnv.optional(),
   REDIS_URL: z.string().min(1).default(DEV_DEFAULTS.REDIS_URL),
+  // Socket.IO Redis adapter for cross-pod control events (logout / session expiry only;
+  // live location fan-out stays strictly per-pod via Kafka). Defaults to true in production.
+  SOCKET_REDIS_ADAPTER: booleanFromEnv.optional(),
   DATABASE_URL: z.string().min(1).default(DEV_DEFAULTS.DATABASE_URL),
+  // Separate Postgres pools (#10) so login user upserts and history REST queries cannot starve each other.
+  GATEWAY_AUTH_PG_POOL_MAX: z.coerce.number().int().positive().max(100).default(5),
+  GATEWAY_HISTORY_PG_POOL_MAX: z.coerce.number().int().positive().max(100).default(10),
   LOCATION_SEND_INTERVAL_MS: z.coerce
     .number()
     .int()
@@ -296,10 +304,12 @@ export const GatewayEnvSchema = GatewayEnvObjectSchema.superRefine((cfg, ctx) =>
   ...cfg,
   INSTANCE_ID: cfg.INSTANCE_ID ?? (cfg.NODE_ENV === 'production' ? hostname() : 'gateway-1'),
   OIDC_ALLOW_INSECURE: cfg.OIDC_ALLOW_INSECURE ?? cfg.NODE_ENV !== 'production',
+  SOCKET_REDIS_ADAPTER: cfg.SOCKET_REDIS_ADAPTER ?? cfg.NODE_ENV === 'production',
 }));
 
 export const HistoryWriterEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
   .extend({
+    METRICS_PORT: z.coerce.number().int().min(0).max(65_535).default(9465),
     DATABASE_URL: z.string().min(1).default(DEV_DEFAULTS.DATABASE_URL),
     DB_BATCH_MAX_SIZE: z.coerce.number().int().positive().max(5_000).default(500),
     HISTORY_MIN_DISTANCE_M: z.coerce.number().nonnegative().default(10),
@@ -332,6 +342,7 @@ export const HistoryWriterEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
 
 export const PresenceProjectorEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.shape)
   .extend({
+    METRICS_PORT: z.coerce.number().int().min(0).max(65_535).default(9466),
     REDIS_URL: z.string().min(1).default(DEV_DEFAULTS.REDIS_URL),
     LOCATION_STALE_AFTER_MS: z.coerce
       .number()
@@ -339,6 +350,8 @@ export const PresenceProjectorEnvSchema = BaseEnvSchema.extend(KafkaEnvSchema.sh
       .positive()
       .default(DEFAULT_TIMINGS.serverStaleMs),
     LOCATION_STALE_SWEEP_MS: z.coerce.number().int().positive().default(5_000),
+    // Leader lease TTL (ms) for multi-replica stale sweeps (#8: Redis SET NX PX lock).
+    PRESENCE_LEADER_LOCK_TTL_MS: z.coerce.number().int().positive().default(15_000),
     // TTL in seconds for `presence:user:<sub>` hash in Redis (plan 07: 35 s).
     PRESENCE_USER_TTL_SEC: z.coerce.number().int().positive().default(35),
   })

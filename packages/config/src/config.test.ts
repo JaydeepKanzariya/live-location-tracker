@@ -262,4 +262,41 @@ describe('@llt/config', () => {
       loadConfig(GatewayEnvSchema, { TRUST_PROXY: '127.0.0.1, 10.0.0.0/8' }).TRUST_PROXY,
     ).toEqual(['127.0.0.1', '10.0.0.0/8']);
   });
+
+  it('[#8][#10][#11][#13] configures separate PG pools, Socket.IO Redis adapter, leader lock TTL, stable INSTANCE_ID, and metrics ports', () => {
+    const devGw = loadConfig(GatewayEnvSchema, {});
+    expect(devGw.GATEWAY_AUTH_PG_POOL_MAX).toBe(5);
+    expect(devGw.GATEWAY_HISTORY_PG_POOL_MAX).toBe(10);
+    expect(devGw.SOCKET_REDIS_ADAPTER).toBe(false);
+    expect(devGw.METRICS_PORT).toBe(9464);
+
+    const prodGw = loadConfig(GatewayEnvSchema, {
+      NODE_ENV: 'production',
+      INSTANCE_ID: 'gateway-2',
+      SESSION_SECRET: 'a-long-random-production-secret-0123456789',
+      SESSION_ENCRYPTION_KEY: 'ab'.repeat(32),
+      OIDC_CLIENT_SECRET: 'real-client-secret',
+      OIDC_ISSUER_URL: 'https://auth.example.com/realms/tracker',
+      APP_BASE_URL: 'https://app.example.com',
+      CORS_ALLOWED_ORIGINS: 'https://app.example.com',
+      DATABASE_URL: 'postgres://prod_user:strong_password@timescaledb:5432/tracker',
+      REDIS_URL: 'redis://:strong_password@redis:6379',
+      KAFKA_BROKERS: 'kafka:29092',
+      GATEWAY_AUTH_PG_POOL_MAX: '4',
+      GATEWAY_HISTORY_PG_POOL_MAX: '12',
+    });
+    expect(prodGw.INSTANCE_ID).toBe('gateway-2');
+    expect(prodGw.SOCKET_REDIS_ADAPTER).toBe(true);
+    expect(prodGw.GATEWAY_AUTH_PG_POOL_MAX).toBe(4);
+    expect(prodGw.GATEWAY_HISTORY_PG_POOL_MAX).toBe(12);
+
+    const hw = loadConfig(HistoryWriterEnvSchema, {});
+    expect(hw.METRICS_PORT).toBe(9465);
+
+    const pp = loadConfig(PresenceProjectorEnvSchema, {
+      PRESENCE_LEADER_LOCK_TTL_MS: '20000',
+    });
+    expect(pp.METRICS_PORT).toBe(9466);
+    expect(pp.PRESENCE_LEADER_LOCK_TTL_MS).toBe(20_000);
+  });
 });

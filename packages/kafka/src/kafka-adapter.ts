@@ -1,4 +1,4 @@
-import { KafkaJS as ConfluentKafkaJS } from '@confluentinc/kafka-javascript';
+import { CODES, KafkaJS as ConfluentKafkaJS } from '@confluentinc/kafka-javascript';
 import { injectTraceHeaders } from '@llt/observability';
 import { Kafka as PureKafkaJS, logLevel } from 'kafkajs';
 import {
@@ -12,6 +12,7 @@ import {
   type PublishRecord,
   type PublishResult,
   type SubscribeOptions,
+  type TopicPartitionRef,
 } from './event-bus.js';
 import {
   CONFLUENT_BATCH_RUN_OPTIONS,
@@ -51,6 +52,48 @@ function decodeHeaders(raw?: Record<string, unknown>): Record<string, string> {
     }
   }
   return out;
+}
+
+function makeConfluentRebalanceCb(
+  onPartitionsRevoked: SubscribeOptions['onPartitionsRevoked'],
+):
+  | ((
+      err: { code?: number },
+      assignment: ReadonlyArray<{ topic: string; partition: number }>,
+    ) => Promise<void>)
+  | undefined {
+  if (!onPartitionsRevoked) return undefined;
+  return async (err, assignment) => {
+    if (err.code === CODES.ERRORS.ERR__REVOKE_PARTITIONS && assignment.length > 0) {
+      await onPartitionsRevoked(
+        assignment.map((tp) => ({ topic: tp.topic, partition: tp.partition })),
+      );
+    }
+    // Returning undefined preserves Confluent's default cooperative-sticky assign/unassign behaviour.
+  };
+}
+
+function attachKafkaJsRevokeListener(
+  consumer: ReturnType<PureKafkaJS['consumer']>,
+  onPartitionsRevoked: SubscribeOptions['onPartitionsRevoked'],
+): void {
+  if (!onPartitionsRevoked) return;
+  let assigned: TopicPartitionRef[] = [];
+  consumer.on(consumer.events.GROUP_JOIN, (event) => {
+    const next: TopicPartitionRef[] = [];
+    for (const [topic, partitions] of Object.entries(event.payload.memberAssignment)) {
+      for (const partition of partitions) {
+        next.push({ topic, partition });
+      }
+    }
+    assigned = next;
+  });
+  consumer.on(consumer.events.REBALANCING, () => {
+    if (assigned.length === 0) return;
+    const revoked = assigned;
+    assigned = [];
+    void Promise.resolve(onPartitionsRevoked(revoked)).catch(() => undefined);
+  });
 }
 
 /**
@@ -154,11 +197,13 @@ export class KafkaEventBus implements EventBus {
       if (!this.confluentClient) {
         throw new Error('KafkaEventBus not connected. Call connect() before subscribe().');
       }
+      const rebalanceCb = makeConfluentRebalanceCb(options.onPartitionsRevoked);
       const consumer = this.confluentClient.consumer({
         'group.id': options.groupId,
         'auto.offset.reset': options.fromBeginning ? 'earliest' : 'latest',
         'enable.auto.commit': options.autoCommit ?? true,
         'partition.assignment.strategy': 'cooperative-sticky',
+        ...(rebalanceCb ? { rebalance_cb: rebalanceCb } : {}),
       });
       await consumer.connect();
       await consumer.subscribe({ topics: options.topics });
@@ -189,6 +234,7 @@ export class KafkaEventBus implements EventBus {
       throw new Error('KafkaEventBus not connected. Call connect() before subscribe().');
     }
     const consumer = this.kafkaJsClient.consumer({ groupId: options.groupId });
+    attachKafkaJsRevokeListener(consumer, options.onPartitionsRevoked);
     await consumer.connect();
     await consumer.subscribe({
       topics: options.topics,
@@ -223,6 +269,7 @@ export class KafkaEventBus implements EventBus {
       if (!this.confluentClient) {
         throw new Error('KafkaEventBus not connected. Call connect() before subscribeBatch().');
       }
+      const rebalanceCb = makeConfluentRebalanceCb(options.onPartitionsRevoked);
       const consumer = this.confluentClient.consumer({
         'group.id': options.groupId,
         'auto.offset.reset': options.fromBeginning ? 'earliest' : 'latest',
@@ -230,6 +277,7 @@ export class KafkaEventBus implements EventBus {
         'partition.assignment.strategy': 'cooperative-sticky',
         'fetch.min.bytes': 16_384,
         'fetch.wait.max.ms': 2_000,
+        ...(rebalanceCb ? { rebalance_cb: rebalanceCb } : {}),
       });
       await consumer.connect();
       await consumer.subscribe({ topics: options.topics });
@@ -280,6 +328,7 @@ export class KafkaEventBus implements EventBus {
       minBytes: 16_384,
       maxWaitTimeInMs: 2_000,
     });
+    attachKafkaJsRevokeListener(consumer, options.onPartitionsRevoked);
     await consumer.connect();
     await consumer.subscribe({
       topics: options.topics,
