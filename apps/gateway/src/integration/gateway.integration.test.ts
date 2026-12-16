@@ -763,6 +763,7 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
         }
         return inner.registerSocket(userId, socketId, nowMs);
       },
+      refreshSockets: (entries, nowMs) => inner.refreshSockets(entries, nowMs),
       unregisterSocket: unregisterSpy,
       getSocketCount: (userId, nowMs) => inner.getSocketCount(userId, nowMs),
       clearPresence: (userId, offlineAtMs) => inner.clearPresence(userId, offlineAtMs),
@@ -1000,6 +1001,181 @@ describe('Phase 2 gateway checks (plausibility, snapshot, sharing:stop, disconne
       expect(((await once(spoofed, 'connect_error')) as Error).message).toBe('rate_limited');
     } finally {
       await directPod.gateway.stop();
+    }
+  });
+
+  it('[#6] pipelined refreshSockets refreshes 1,000 socket leases faster than sequential registerSocket calls', async () => {
+    const store = new RedisGatewayPresenceStore(env.redis, 60_000);
+    const entries = Array.from({ length: 1_000 }, (_, i) => ({
+      userId: `bench-user-${i}`,
+      socketId: `bench-sock-${i}`,
+    }));
+    const nowMs = Date.now();
+
+    const seqStart = performance.now();
+    for (const entry of entries) {
+      await store.registerSocket(entry.userId, entry.socketId, nowMs);
+    }
+    const seqMs = performance.now() - seqStart;
+
+    const pipeStart = performance.now();
+    const ok = await store.refreshSockets(entries, nowMs + 1_000);
+    const pipeMs = performance.now() - pipeStart;
+
+    expect(ok).toHaveLength(1_000);
+    expect(ok.every(Boolean)).toBe(true);
+    expect(await store.getSocketCount('bench-user-0', nowMs + 1_500)).toBe(1);
+    expect(await store.getSocketCount('bench-user-999', nowMs + 1_500)).toBe(1);
+    expect(pipeMs).toBeLessThan(seqMs);
+
+    // Clean up benchmark keys so later tests stay fast.
+    const keys = await env.redis.keys('presence:sockets:bench-user-*');
+    if (keys.length > 0) await env.redis.del(...keys);
+  });
+
+  it('[#7] mid-heartbeat disconnect race: socket disconnecting while refreshSockets is in flight is immediately unregistered and emits presence.offline', async () => {
+    const inner = new RedisGatewayPresenceStore(env.redis, 60_000);
+    let releaseRefresh!: () => void;
+    let refreshEntered!: () => void;
+    const refreshEnteredPromise = new Promise<void>((resolve) => {
+      refreshEntered = resolve;
+    });
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    let gatedOnce = false;
+
+    const gatedStore: GatewayPresenceStore = {
+      getSnapshot: (nowMs, staleAfterMs) => inner.getSnapshot(nowMs, staleAfterMs),
+      registerSocket: (userId, socketId, nowMs) => inner.registerSocket(userId, socketId, nowMs),
+      refreshSockets: async (entries, nowMs) => {
+        if (!gatedOnce && entries.some((e) => e.userId === 'race-sub')) {
+          gatedOnce = true;
+          refreshEntered();
+          await refreshGate;
+        }
+        return inner.refreshSockets(entries, nowMs);
+      },
+      unregisterSocket: (userId, socketId, nowMs) =>
+        inner.unregisterSocket(userId, socketId, nowMs),
+      getSocketCount: (userId, nowMs) => inner.getSocketCount(userId, nowMs),
+      clearPresence: (userId, offlineAtMs) => inner.clearPresence(userId, offlineAtMs),
+    };
+
+    const racePod = await env.addPod(
+      'gateway-race-7',
+      {},
+      {
+        presence: gatedStore,
+        socketHeartbeatIntervalMs: 60,
+        disconnectGraceMs: 120,
+      },
+    );
+    try {
+      const [raceCookie, watcherCookie] = await Promise.all([
+        env.login(racePod, 'race'),
+        env.login(racePod, 'racewatcher'),
+      ]);
+      const watcher = await env.connected(racePod, watcherCookie);
+      const offlinePromise = new Promise<{ userId: string; reason: string }>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('timed out waiting for user:offline')),
+          4_000,
+        );
+        watcher.on('user:offline', (evt) => {
+          if (evt.userId === 'race-sub') {
+            clearTimeout(timer);
+            resolve(evt);
+          }
+        });
+      });
+
+      const s = await env.connected(racePod, raceCookie);
+      expect(await sendUpdate(s)).toMatchObject({ ok: true });
+
+      // Wait until the heartbeat pass has captured `s` and is mid-flight inside `refreshSockets`.
+      await refreshEnteredPromise;
+      // Disconnect `s` WHILE `refreshSockets` is still in flight, then let `refreshSockets` finish.
+      s.close();
+      await sleep(30);
+      releaseRefresh();
+
+      const offlineEvt = await offlinePromise;
+      expect(offlineEvt).toEqual({ userId: 'race-sub', reason: 'disconnected' });
+      expect(await inner.getSocketCount('race-sub')).toBe(0);
+      watcher.close();
+    } finally {
+      await racePod.gateway.stop();
+    }
+  });
+
+  it('[#11] Socket.IO Redis adapter: cross-pod logout expires immediately, live location stays local (Rule 1), and rolling drain leaves peer pod undisturbed', async () => {
+    // Use isolated InMemoryEventBuses per pod so ONLY the Socket.IO Redis adapter connects them.
+    // This proves live location fan-out NEVER leaks over the Redis adapter (Rule 1).
+    const podA = await env.addPod(
+      'gateway-adapter-a',
+      { SOCKET_REDIS_ADAPTER: 'true' },
+      { sweepIntervalMs: 60_000, flushIntervalMs: 60_000, drainMs: 50 },
+    );
+    const podB = await env.addPod(
+      'gateway-adapter-b',
+      { SOCKET_REDIS_ADAPTER: 'true' },
+      { sweepIntervalMs: 60_000, flushIntervalMs: 60_000, drainMs: 0 },
+    );
+    try {
+      // Allow Redis pub/sub subscriptions on both adapters to settle.
+      await sleep(150);
+
+      const [aliceCookie, bobCookie] = await Promise.all([
+        env.login(podA, 'adapteralice'),
+        env.login(podB, 'adapterbob'),
+      ]);
+
+      // Alice connects to pod B, then logs out on pod A -> pod B socket must expire immediately (< 1 s).
+      const aliceOnB = await env.connected(podB, aliceCookie);
+      const expiredPromise = once(aliceOnB, 'auth:expired', 2_000);
+      const logoutRes = await fetch(`${podA.baseUrl}/auth/logout`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { cookie: aliceCookie, origin: ORIGIN },
+      });
+      expect(logoutRes.status).toBe(303);
+      await expiredPromise;
+
+      // Rule 1 + rolling drain: Bob connects to pod B, a peer connects to pod A.
+      const bobOnB = await env.connected(podB, bobCookie);
+      const bobBatches: unknown[] = [];
+      let bobSawDraining = false;
+      bobOnB.on('location:batch', (batch) => bobBatches.push(batch));
+      bobOnB.on('server:draining', () => {
+        bobSawDraining = true;
+      });
+
+      const carolCookie = await env.login(podA, 'adaptercarol');
+      const carolOnA = await env.connected(podA, carolCookie);
+      const carolBatches: unknown[] = [];
+      carolOnA.on('location:batch', (batch) => carolBatches.push(batch));
+
+      // Inject directly into podA's broadcaster pending map via Kafka and flush ONLY podA.
+      // Because Broadcaster uses `io.local.to(...)`, Carol on pod A gets the batch while Bob on
+      // pod B does NOT get a duplicate over the Socket.IO Redis adapter (pod B hasn't flushed).
+      expect(await sendUpdate(carolOnA, { lat: 23.025, lng: 72.575 })).toMatchObject({ ok: true });
+      podA.gateway.broadcaster.flush();
+      await sleep(150);
+      expect(carolBatches.length).toBeGreaterThanOrEqual(1);
+      expect(bobBatches).toHaveLength(0);
+
+      // Rolling drain of pod A: Carol on pod A sees server:draining, Bob on pod B stays connected.
+      const carolDraining = once(carolOnA, 'server:draining', 2_000);
+      await podA.gateway.stop();
+      await carolDraining;
+      await sleep(100);
+      expect(bobSawDraining).toBe(false);
+      expect(bobOnB.connected).toBe(true);
+      bobOnB.close();
+    } finally {
+      await podA.gateway.stop().catch(() => undefined);
+      await podB.gateway.stop().catch(() => undefined);
     }
   });
 });

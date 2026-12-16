@@ -5,7 +5,11 @@ import { Redis } from 'ioredis';
 import pg from 'pg';
 import { buildGateway } from './app.js';
 import { OpenIdClientProvider } from './auth/oidc.js';
-import { GATEWAY_PG_POOL_DEFAULTS, PostgresGatewayDatabase } from './db/postgres.js';
+import {
+  GATEWAY_AUTH_PG_POOL_DEFAULTS,
+  GATEWAY_HISTORY_PG_POOL_DEFAULTS,
+  PostgresGatewayDatabase,
+} from './db/postgres.js';
 
 const config = loadConfig(GatewayEnvSchema);
 const logger = createLogger({ service: `gateway:${config.INSTANCE_ID}`, level: config.LOG_LEVEL });
@@ -13,12 +17,22 @@ const logger = createLogger({ service: `gateway:${config.INSTANCE_ID}`, level: c
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 redis.on('error', (err) => logger.error({ err: err.message }, 'redis error'));
 
-const pgPool = new pg.Pool({
+const authPgPool = new pg.Pool({
   connectionString: config.DATABASE_URL,
-  ...GATEWAY_PG_POOL_DEFAULTS,
+  ...GATEWAY_AUTH_PG_POOL_DEFAULTS,
+  max: config.GATEWAY_AUTH_PG_POOL_MAX,
 });
-pgPool.on('error', (err) => logger.warn({ err: err.message }, 'postgres pool error'));
-const db = new PostgresGatewayDatabase(pgPool);
+authPgPool.on('error', (err) => logger.warn({ err: err.message }, 'auth postgres pool error'));
+
+const historyPgPool = new pg.Pool({
+  connectionString: config.DATABASE_URL,
+  ...GATEWAY_HISTORY_PG_POOL_DEFAULTS,
+  max: config.GATEWAY_HISTORY_PG_POOL_MAX,
+});
+historyPgPool.on('error', (err) =>
+  logger.warn({ err: err.message }, 'history postgres pool error'),
+);
+const db = new PostgresGatewayDatabase(authPgPool, historyPgPool);
 
 const bus = new KafkaEventBus({
   brokers: config.KAFKA_BROKERS,

@@ -9,9 +9,13 @@ import type { ConsumedMessage, ConsumerHandle, EventBus } from '@llt/kafka';
 import type { Logger } from 'pino';
 import { AUTHENTICATED_ROOM, type GatewayServer } from './socket/socket-server.js';
 
+export type BroadcasterIo = Pick<GatewayServer, 'to'> & {
+  local?: Pick<GatewayServer, 'to'>;
+};
+
 export interface BroadcasterOptions {
   bus: EventBus;
-  io: Pick<GatewayServer, 'to'>;
+  io: BroadcasterIo;
   topic: string;
   /** Topic carrying `presence.offline` and `presence.stale` events. */
   presenceTopic?: string;
@@ -74,6 +78,16 @@ export class Broadcaster {
 
   constructor(private readonly options: BroadcasterOptions) {}
 
+  /**
+   * Non-negotiable Rule 1 (#11): live location fan-out (`location:batch`) and `user:offline`
+   * MUST emit only to sockets on THIS gateway pod (`io.local`), never through the Socket.IO
+   * Redis adapter. Every gateway pod runs its own Kafka broadcaster consumer group and fans out
+   * directly from Kafka; the Redis adapter is strictly for cross-pod control events (`auth:expired`).
+   */
+  private localAuthenticatedRoom(): ReturnType<GatewayServer['to']> {
+    return (this.options.io.local ?? this.options.io).to(AUTHENTICATED_ROOM);
+  }
+
   private recordOfflineTombstone(userId: string, offlineAtMs: number, nowMs: number): void {
     const prev = this.offlineTombstones.get(userId);
     if (prev === undefined || offlineAtMs >= prev) {
@@ -132,7 +146,7 @@ export class Broadcaster {
             this.pending.delete(presenceEvent.userId);
           }
           this.recordOfflineTombstone(presenceEvent.userId, eventTs, now);
-          this.options.io.to(AUTHENTICATED_ROOM).emit('user:offline', {
+          this.localAuthenticatedRoom().emit('user:offline', {
             userId: presenceEvent.userId,
             reason: presenceEvent.type === 'presence.offline' ? presenceEvent.reason : 'stale',
           });
@@ -195,7 +209,7 @@ export class Broadcaster {
     if (this.pending.size === 0) return;
     const batch = [...this.pending.values()];
     this.pending = new Map();
-    this.options.io.to(AUTHENTICATED_ROOM).emit('location:batch', batch);
+    this.localAuthenticatedRoom().emit('location:batch', batch);
   }
 
   async stop(): Promise<void> {

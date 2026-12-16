@@ -4,6 +4,7 @@ import type { EventBus } from '@llt/kafka';
 import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyRateLimit from '@fastify/rate-limit';
+import { createAdapter } from '@socket.io/redis-adapter';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
 import type { Logger } from 'pino';
@@ -45,6 +46,8 @@ export interface GatewayDeps {
   flushIntervalMs?: number;
   disconnectGraceMs?: number;
   socketHeartbeatIntervalMs?: number;
+  /** Enable Socket.IO Redis adapter for cross-pod control events (#11). Defaults to config.SOCKET_REDIS_ADAPTER. */
+  enableRedisAdapter?: boolean;
   /** How long `stop()` spreads socket disconnects over. Default 10 s (plan 05); tests use 0. */
   drainMs?: number;
 }
@@ -167,6 +170,24 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     });
   };
 
+  // Socket.IO Redis adapter (#11): carries control events (logout / session expiry) across
+  // gateway pods immediately. Live location fan-out stays strictly per-pod via Kafka (`io.local`).
+  const useRedisAdapter = deps.enableRedisAdapter ?? config.SOCKET_REDIS_ADAPTER;
+  let adapterPubClient: Redis | undefined;
+  let adapterSubClient: Redis | undefined;
+  let socketAdapter: ReturnType<typeof createAdapter> | undefined;
+  if (useRedisAdapter) {
+    adapterPubClient = redis.duplicate();
+    adapterSubClient = redis.duplicate();
+    adapterPubClient.on('error', (err) =>
+      logger.warn({ err: err.message }, 'socket.io redis adapter pub client error'),
+    );
+    adapterSubClient.on('error', (err) =>
+      logger.warn({ err: err.message }, 'socket.io redis adapter sub client error'),
+    );
+    socketAdapter = createAdapter(adapterPubClient, adapterSubClient);
+  }
+
   const sockets = attachSocketServer({
     httpServer: app.server,
     store,
@@ -191,6 +212,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     ...(deps.socketHeartbeatIntervalMs !== undefined
       ? { socketHeartbeatIntervalMs: deps.socketHeartbeatIntervalMs }
       : {}),
+    ...(socketAdapter ? { adapter: socketAdapter } : {}),
     sweepIntervalMs: deps.sweepIntervalMs ?? 5_000,
   });
 
@@ -277,10 +299,12 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     async stop() {
       draining = true;
       sockets.stop();
-      sockets.io.emit('server:draining', {});
+      // `.local` (#11 / rolling deploy): emit `server:draining` and disconnect sockets ONLY on
+      // THIS gateway pod so healthy peer replicas keep their connected sockets undisturbed.
+      sockets.io.local.emit('server:draining', {});
 
       const drainMs = deps.drainMs ?? 10_000;
-      const open = await sockets.io.fetchSockets();
+      const open = await sockets.io.local.fetchSockets();
       if (drainMs > 0 && open.length > 0) {
         open.forEach((socket, i) => {
           // (i + 1), not i: even the first socket gets a head start after `server:draining` to
@@ -298,6 +322,8 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       await broadcaster.stop();
       await sockets.io.close(); // also closes the underlying http server
       await app.close().catch(() => undefined);
+      if (adapterPubClient) await adapterPubClient.quit().catch(() => undefined);
+      if (adapterSubClient) await adapterSubClient.quit().catch(() => undefined);
     },
   };
 }

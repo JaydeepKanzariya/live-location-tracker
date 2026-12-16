@@ -1,14 +1,27 @@
 import type pg from 'pg';
 
 /**
- * Tight connection + query/statement timeouts for the gateway Postgres pool so a hung
+ * Tight connection + query/statement timeouts for the gateway Postgres pools so a hung
  * database connection can never tie up HTTP threads.
+ *
+ * Separate pools (#10): login user upserts (`authPool`) and owner history REST queries
+ * (`historyPool`) never contend for the same pool slots.
  */
 export const GATEWAY_PG_POOL_DEFAULTS = {
   max: 5,
   connectionTimeoutMillis: 3_000,
   query_timeout: 2_000,
   statement_timeout: 2_000,
+} as const;
+
+export const GATEWAY_AUTH_PG_POOL_DEFAULTS = {
+  ...GATEWAY_PG_POOL_DEFAULTS,
+  max: 5,
+} as const;
+
+export const GATEWAY_HISTORY_PG_POOL_DEFAULTS = {
+  ...GATEWAY_PG_POOL_DEFAULTS,
+  max: 10,
 } as const;
 
 export interface UpsertUserInput {
@@ -54,10 +67,17 @@ export interface GatewayDatabase {
  * excludes Postgres so a database outage never interrupts live map tracking or login.
  */
 export class PostgresGatewayDatabase implements GatewayDatabase {
-  constructor(private readonly pool: pg.Pool) {}
+  private readonly historyPool: pg.Pool;
+
+  constructor(
+    private readonly authPool: pg.Pool,
+    historyPool?: pg.Pool,
+  ) {
+    this.historyPool = historyPool ?? authPool;
+  }
 
   async upsertUser(input: UpsertUserInput): Promise<void> {
-    await this.pool.query(
+    await this.authPool.query(
       `INSERT INTO users (id, issuer, display_name, email, last_login_at)
        VALUES ($1, $2, $3, $4, now())
        ON CONFLICT (id) DO UPDATE SET
@@ -72,7 +92,7 @@ export class PostgresGatewayDatabase implements GatewayDatabase {
   async getUserHistory(input: HistoryQueryInput): Promise<HistoryPoint[]> {
     // Select the newest `limit` points using the `(user_id, recorded_at DESC)` hypertable index,
     // then order ascending so GeoJSON LineString coordinates run start -> finish chronologically.
-    const { rows } = await this.pool.query<{
+    const { rows } = await this.historyPool.query<{
       lng: number;
       lat: number;
       recorded_at: Date;
@@ -102,7 +122,7 @@ export class PostgresGatewayDatabase implements GatewayDatabase {
   }
 
   async deleteUserHistory(userId: string): Promise<EraseResult> {
-    const client = await this.pool.connect();
+    const client = await this.historyPool.connect();
     try {
       await client.query('BEGIN');
       // `erased_at` is ALWAYS stamped by PostgreSQL `now()`, never by a gateway pod clock, so it is
@@ -131,7 +151,10 @@ export class PostgresGatewayDatabase implements GatewayDatabase {
   }
 
   async close(): Promise<void> {
-    await this.pool.end();
+    await this.authPool.end();
+    if (this.historyPool !== this.authPool) {
+      await this.historyPool.end();
+    }
   }
 }
 
