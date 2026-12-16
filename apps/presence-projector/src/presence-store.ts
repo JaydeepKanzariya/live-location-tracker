@@ -127,6 +127,7 @@ export class RedisPresenceProjectionStore implements PresenceProjectionStore {
   constructor(
     private readonly redis: Redis,
     private readonly defaultTombstoneTtlSec = DEFAULT_OFFLINE_TOMBSTONE_TTL_SEC,
+    private readonly sweepLockKey: string = PRESENCE_KEYS.SWEEP_LOCK,
   ) {}
 
   async upsertLocation(entry: PresenceEntry, userTtlSec: number): Promise<boolean> {
@@ -196,7 +197,7 @@ export class RedisPresenceProjectionStore implements PresenceProjectionStore {
     const acquired = (await this.redis.eval(
       ACQUIRE_SWEEP_LOCK_SCRIPT,
       1,
-      PRESENCE_KEYS.SWEEP_LOCK,
+      this.sweepLockKey,
       ownerId,
       String(Math.max(1, Math.floor(ttlMs))),
     )) as number;
@@ -204,7 +205,7 @@ export class RedisPresenceProjectionStore implements PresenceProjectionStore {
   }
 
   async releaseSweepLock(ownerId: string): Promise<void> {
-    await this.redis.eval(RELEASE_SWEEP_LOCK_SCRIPT, 1, PRESENCE_KEYS.SWEEP_LOCK, ownerId);
+    await this.redis.eval(RELEASE_SWEEP_LOCK_SCRIPT, 1, this.sweepLockKey, ownerId);
   }
 }
 

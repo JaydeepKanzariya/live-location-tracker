@@ -8,7 +8,11 @@ import {
   type InternalObservabilityServer,
 } from '@llt/observability';
 import { Redis } from 'ioredis';
-import { RedisPresenceProjectionStore } from './presence-store.js';
+import {
+  DEFAULT_OFFLINE_TOMBSTONE_TTL_SEC,
+  PRESENCE_KEYS,
+  RedisPresenceProjectionStore,
+} from './presence-store.js';
 import { PresenceProjector } from './projector.js';
 
 const config = loadConfig(PresenceProjectorEnvSchema);
@@ -34,9 +38,14 @@ const bus = new KafkaEventBus({
     : {}),
 });
 
+const sweepLockKey =
+  config.KAFKA_PRESENCE_GROUP === 'presence-projector'
+    ? PRESENCE_KEYS.SWEEP_LOCK
+    : `${PRESENCE_KEYS.SWEEP_LOCK}:${config.KAFKA_PRESENCE_GROUP}`;
+
 const projector = new PresenceProjector({
   bus,
-  store: new RedisPresenceProjectionStore(redis),
+  store: new RedisPresenceProjectionStore(redis, DEFAULT_OFFLINE_TOMBSTONE_TTL_SEC, sweepLockKey),
   locationTopic: config.KAFKA_TOPIC,
   presenceTopic: config.KAFKA_PRESENCE_TOPIC,
   lastLocationTopic: config.KAFKA_LAST_LOCATION_TOPIC,

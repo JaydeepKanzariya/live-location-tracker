@@ -399,6 +399,7 @@ describe('Phase 2 full-stack pipelines, 60 s DB outage, and Kafka UI lag', () =>
       LOCATION_STALE_AFTER_MS: '2000',
       LOCATION_STALE_SWEEP_MS: '500',
       PRESENCE_USER_TTL_SEC: '10',
+      METRICS_PORT: '0',
       KAFKA_PRESENCE_GROUP: `presence-projector-f9-${crypto.randomUUID().slice(0, 8)}`,
     });
     try {
