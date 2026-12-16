@@ -1,0 +1,698 @@
+# Standalone Production Docker Compose for Live Location Tracker v1 (§5.3, §5.7, §5.11)
+#
+# NOT an overlay on the dev Compose file: zero dev ports or dev defaults can leak in.
+# ONLY Caddy publishes host ports (80, 443). Every other container sits on `llt_internal`.
+#
+# Usage on the VM (or via infra/deploy/deploy.sh):
+#   docker compose --env-file .env.production -f infra/compose/docker-compose.prod.yml up -d
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
+x-node-hardening: &node-hardening
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,noexec,nosuid
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging: *default-logging
+
+x-gateway-common: &gateway-common
+  <<: *node-hardening
+  image: ghcr.io/${GHCR_OWNER}/live-location-tracker-gateway:${IMAGE_TAG}
+  restart: unless-stopped
+  stop_grace_period: 25s
+  mem_limit: 512m
+  networks:
+    - llt_internal
+  depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+    db-migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+    keycloak:
+      condition: service_healthy
+  healthcheck:
+    test:
+      [
+        'CMD',
+        '/nodejs/bin/node',
+        '-e',
+        'fetch("http://127.0.0.1:3000/readyz").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+      ]
+    interval: 10s
+    timeout: 5s
+    retries: 6
+    start_period: 20s
+
+x-projector-common: &projector-common
+  <<: *node-hardening
+  image: ghcr.io/${GHCR_OWNER}/live-location-tracker-presence-projector:${IMAGE_TAG}
+  restart: unless-stopped
+  stop_grace_period: 15s
+  mem_limit: 384m
+  networks:
+    - llt_internal
+  depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  healthcheck:
+    test:
+      [
+        'CMD',
+        '/nodejs/bin/node',
+        '-e',
+        'fetch("http://127.0.0.1:9466/healthz").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+      ]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 15s
+
+services:
+  # ============================================================================
+  # Edge reverse proxy + static web SPA (ONLY service publishing host ports)
+  # ============================================================================
+  caddy:
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-caddy:${IMAGE_TAG}
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN is required}
+      AUTH_DOMAIN: ${AUTH_DOMAIN:?AUTH_DOMAIN is required}
+      GRAFANA_DOMAIN: ${GRAFANA_DOMAIN:?GRAFANA_DOMAIN is required}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+      CSP_HEADER_NAME: ${CSP_HEADER_NAME:-Content-Security-Policy}
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    mem_limit: 256m
+    logging: *default-logging
+    networks:
+      - llt_internal
+    depends_on:
+      gateway-1:
+        condition: service_healthy
+      gateway-2:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      grafana:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 0']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ============================================================================
+  # Application Services (2x gateway, 1x history-writer, 2x presence-projector)
+  # ============================================================================
+  gateway-1:
+    <<: *gateway-common
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      METRICS_PORT: '9464'
+      INSTANCE_ID: gateway-1
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      APP_BASE_URL: https://${APP_DOMAIN}
+      CORS_ALLOWED_ORIGINS: https://${APP_DOMAIN}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:?SESSION_ENCRYPTION_KEY is required}
+      OIDC_ISSUER_URL: https://${AUTH_DOMAIN}/realms/tracker
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-location-tracker}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET is required}
+      OIDC_ALLOW_INSECURE: 'false'
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+      SOCKET_REDIS_ADAPTER: 'true'
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB}
+      GATEWAY_AUTH_PG_POOL_MAX: ${GATEWAY_AUTH_PG_POOL_MAX:-5}
+      GATEWAY_HISTORY_PG_POOL_MAX: ${GATEWAY_HISTORY_PG_POOL_MAX:-10}
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_DRIVER: confluent
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-30}
+      RATE_LIMIT_AUTH_WINDOW_MS: ${RATE_LIMIT_AUTH_WINDOW_MS:-60000}
+      RATE_LIMIT_HISTORY_MAX: ${RATE_LIMIT_HISTORY_MAX:-30}
+      RATE_LIMIT_HISTORY_WINDOW_MS: ${RATE_LIMIT_HISTORY_WINDOW_MS:-60000}
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: ${RATE_LIMIT_SOCKET_HANDSHAKE_MAX:-60}
+      RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS: ${RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS:-60000}
+      OTEL_SERVICE_NAME: gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.05}
+
+  gateway-2:
+    <<: *gateway-common
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      METRICS_PORT: '9464'
+      INSTANCE_ID: gateway-2
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      APP_BASE_URL: https://${APP_DOMAIN}
+      CORS_ALLOWED_ORIGINS: https://${APP_DOMAIN}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:?SESSION_ENCRYPTION_KEY is required}
+      OIDC_ISSUER_URL: https://${AUTH_DOMAIN}/realms/tracker
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-location-tracker}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET is required}
+      OIDC_ALLOW_INSECURE: 'false'
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+      SOCKET_REDIS_ADAPTER: 'true'
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB}
+      GATEWAY_AUTH_PG_POOL_MAX: ${GATEWAY_AUTH_PG_POOL_MAX:-5}
+      GATEWAY_HISTORY_PG_POOL_MAX: ${GATEWAY_HISTORY_PG_POOL_MAX:-10}
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_DRIVER: confluent
+      RATE_LIMIT_AUTH_MAX: ${RATE_LIMIT_AUTH_MAX:-30}
+      RATE_LIMIT_AUTH_WINDOW_MS: ${RATE_LIMIT_AUTH_WINDOW_MS:-60000}
+      RATE_LIMIT_HISTORY_MAX: ${RATE_LIMIT_HISTORY_MAX:-30}
+      RATE_LIMIT_HISTORY_WINDOW_MS: ${RATE_LIMIT_HISTORY_WINDOW_MS:-60000}
+      RATE_LIMIT_SOCKET_HANDSHAKE_MAX: ${RATE_LIMIT_SOCKET_HANDSHAKE_MAX:-60}
+      RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS: ${RATE_LIMIT_SOCKET_HANDSHAKE_WINDOW_MS:-60000}
+      OTEL_SERVICE_NAME: gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.05}
+
+  db-migrate:
+    <<: *node-hardening
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-history-writer:${IMAGE_TAG}
+    restart: 'no'
+    command: ['apps/history-writer/dist/db/migrate.js']
+    mem_limit: 256m
+    networks:
+      - llt_internal
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      OTEL_SDK_DISABLED: 'true'
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB}
+
+  history-writer:
+    <<: *node-hardening
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-history-writer:${IMAGE_TAG}
+    restart: unless-stopped
+    stop_grace_period: 20s
+    mem_limit: 512m
+    networks:
+      - llt_internal
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      METRICS_PORT: '9465'
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB}
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_DRIVER: confluent
+      OTEL_SERVICE_NAME: history-writer
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.05}
+    healthcheck:
+      test:
+        [
+          'CMD',
+          '/nodejs/bin/node',
+          '-e',
+          'fetch("http://127.0.0.1:9465/healthz").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  presence-projector-1:
+    <<: *projector-common
+    environment:
+      NODE_ENV: production
+      METRICS_PORT: '9466'
+      INSTANCE_ID: presence-projector-1
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_DRIVER: confluent
+      PRESENCE_LEADER_LOCK_TTL_MS: '15000'
+      OTEL_SERVICE_NAME: presence-projector
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.05}
+
+  presence-projector-2:
+    <<: *projector-common
+    environment:
+      NODE_ENV: production
+      METRICS_PORT: '9466'
+      INSTANCE_ID: presence-projector-2
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_DRIVER: confluent
+      PRESENCE_LEADER_LOCK_TTL_MS: '15000'
+      OTEL_SERVICE_NAME: presence-projector
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_traceidratio}
+      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.05}
+
+  # ============================================================================
+  # Stateful Infrastructure (Kafka 4 KRaft, Redis 7, TimescaleDB+PostGIS, Keycloak 26)
+  # ============================================================================
+  kafka:
+    image: apache/kafka:4.1.0
+    restart: unless-stopped
+    mem_limit: 2g
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 3000
+      KAFKA_LOG_RETENTION_HOURS: 72
+      # Clean up idle consumer-group offsets after 24 h (#13).
+      KAFKA_OFFSETS_RETENTION_MINUTES: 1440
+      KAFKA_HEAP_OPTS: '-Xms512m -Xmx1g'
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          '/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 > /dev/null 2>&1',
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  kafka-init:
+    image: apache/kafka:4.1.0
+    restart: 'no'
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - llt_internal
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ['/bin/sh', '-ec']
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic location-updates --partitions 6 --replication-factor 1 --config retention.ms=259200000
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic presence-events --partitions 6 --replication-factor 1 --config retention.ms=86400000
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic user-last-location --partitions 6 --replication-factor 1 --config cleanup.policy=compact
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic location-updates.dlq --partitions 1 --replication-factor 1 --config retention.ms=1209600000
+
+  redis:
+    image: redis:7.4.2-alpine
+    restart: unless-stopped
+    mem_limit: 768m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - redis_data:/data
+    # AOF persistence keeps active sessions alive across Redis restarts (§5.3).
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --appendfsync everysec --maxmemory 512mb --maxmemory-policy noeviction
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  timescaledb:
+    image: timescale/timescaledb-ha:pg17
+    restart: unless-stopped
+    mem_limit: 2g
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - llt_internal
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-tracker}
+      KEYCLOAK_DB_NAME: ${KEYCLOAK_DB_NAME:-keycloak}
+      KEYCLOAK_DB_USER: ${KEYCLOAK_DB_USER:-keycloak_prod}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?KEYCLOAK_DB_PASSWORD is required}
+    volumes:
+      - timescale_data:/home/postgres/pgdata/data
+      - ../postgres/init-keycloak-db.sh:/docker-entrypoint-initdb.d/10-init-keycloak-db.sh:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  keycloak:
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-keycloak:${IMAGE_TAG}
+    restart: unless-stopped
+    command: ['start', '--optimized', '--import-realm']
+    mem_limit: 1536m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://timescaledb:5432/${KEYCLOAK_DB_NAME:-keycloak}
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloak_prod}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?KEYCLOAK_DB_PASSWORD is required}
+      KC_HOSTNAME: https://${AUTH_DOMAIN:?AUTH_DOMAIN is required}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: 'true'
+      KC_HEALTH_ENABLED: 'true'
+      KC_METRICS_ENABLED: 'true'
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:?KC_BOOTSTRAP_ADMIN_USERNAME is required}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?KC_BOOTSTRAP_ADMIN_PASSWORD is required}
+      JAVA_OPTS_APPEND: '-Xms256m -Xmx768m'
+    volumes:
+      - ../keycloak/tracker-realm.prod.json:/opt/keycloak/data/import/tracker-realm.json:ro
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'exec 3<>/dev/tcp/127.0.0.1/9000 && printf "GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && grep -q "UP" <&3',
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  # ============================================================================
+  # Observability Stack (OTel Collector, Tempo, Prometheus, Loki, Alloy, Grafana, Exporters)
+  # ============================================================================
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.119.0
+    restart: unless-stopped
+    command: ['--config=/etc/otelcol-contrib/config.yaml']
+    mem_limit: 384m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - ../observability/otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      tempo:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:13133/ >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  tempo:
+    image: grafana/tempo:2.7.1
+    restart: unless-stopped
+    command: ['-config.file=/etc/tempo.yaml']
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - ../observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3200/ready >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=7d'
+      - '--storage.tsdb.retention.size=5GB'
+      - '--web.enable-lifecycle'
+    mem_limit: 768m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/tls-targets.yml:/etc/prometheus/tls-targets.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:9090/-/ready >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  loki:
+    image: grafana/loki:3.4.2
+    restart: unless-stopped
+    command: ['-config.file=/etc/loki/local-config.yaml']
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - ../observability/loki.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3100/ready >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  alloy:
+    image: grafana/alloy:v1.7.1
+    restart: unless-stopped
+    command: ['run', '/etc/alloy/config.alloy']
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - ../observability/alloy.river:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      loki:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:12345/-/ready >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    restart: unless-stopped
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    environment:
+      GF_SERVER_ROOT_URL: https://${GRAFANA_DOMAIN:?GRAFANA_DOMAIN is required}
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-llt-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GRAFANA_ALERT_WEBHOOK_URL: ${GRAFANA_ALERT_WEBHOOK_URL:-http://127.0.0.1:9/disabled}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../grafana/dashboards:/etc/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 8
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    restart: unless-stopped
+    command: ['--kafka.server=kafka:29092']
+    mem_limit: 128m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:9308/metrics >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  node-exporter:
+    image: prom/node-exporter:v1.9.0
+    restart: unless-stopped
+    command:
+      - '--path.rootfs=/host'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    mem_limit: 128m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - /:/host:ro,rslave
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:9100/metrics >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.51.0
+    restart: unless-stopped
+    mem_limit: 256m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.25.0
+    restart: unless-stopped
+    command: ['--config.file=/etc/blackbox_exporter/config.yml']
+    mem_limit: 64m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+    networks:
+      - llt_internal
+    volumes:
+      - ../observability/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:9115/health >/dev/null 2>&1 || exit 1']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+networks:
+  llt_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  kafka_data:
+  redis_data:
+  timescale_data:
+  tempo_data:
+  prometheus_data:
+  loki_data:
+  grafana_data:

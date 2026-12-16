@@ -1,0 +1,270 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: live-location-tracker-slo-and-infra
+    folder: Live Location Tracker
+    interval: 30s
+    rules:
+      # 1. E2E latency SLO burn (plan 09: p99 < 500 ms, 99.5% budget; 2h burn rate > 14x => >7% slow updates)
+      - uid: llt-e2e-latency-slo-burn
+        title: E2E Latency SLO Burn
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: page
+        annotations:
+          summary: 'E2E location latency SLO burn rate exceeded 14x over 2h (>7% updates >500 ms)'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 7200, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: >-
+                (1 - (sum(increase(location_e2e_latency_seconds_bucket{le="0.5"}[2h])) / clamp_min(sum(increase(location_e2e_latency_seconds_count[2h])), 1))) / 0.005
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [14], type: gt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 2. History writer lag (plan 09 + §5.7 fire/resolve drill)
+      - uid: llt-history-writer-lag
+        title: History Writer Consumer Lag High
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Kafka consumer group location-db-writer has growing lag on location-updates'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: sum(kafka_consumergroup_lag{consumergroup="location-db-writer",topic="location-updates"})
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [10], type: gt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 3. DLQ receiving records (plan 09: > 0 in 15m)
+      - uid: llt-dlq-receiving
+        title: DLQ Receiving Poison Records
+        condition: C
+        for: 1m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'One or more poison records were published to location-updates.dlq in the last 15 minutes'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: sum(increase(dlq_records_total[15m]))
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [0], type: gt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 4. Gateway produce failures (plan 09: unavailable > 1% for 5m)
+      - uid: llt-produce-failures
+        title: Gateway Produce Failure Rate High
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: page
+        annotations:
+          summary: 'More than 1% of location:update events returned UNAVAILABLE over the last 5 minutes'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: >-
+                sum(rate(location_updates_total{result="unavailable"}[5m])) / clamp_min(sum(rate(location_updates_total[5m])), 0.001)
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [0.01], type: gt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 5. Node.js event loop lag > 200 ms p99 for 5m (plan 09)
+      - uid: llt-eventloop-lag
+        title: Node Event Loop Lag High
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Node.js p99 event-loop lag exceeded 200 ms for 5 minutes'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: max(nodejs_eventloop_lag_p99_seconds)
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [0.2], type: gt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 6. Gateway replica down (§5.7)
+      - uid: llt-gateway-down
+        title: Gateway Replica Down
+        condition: C
+        for: 1m
+        noDataState: Alerting
+        execErrState: Alerting
+        labels:
+          severity: page
+        annotations:
+          summary: 'At least one gateway replica is unreachable by Prometheus'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: min(up{job="gateway"})
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [1], type: lt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 7. Consumer group has no active members (§5.7)
+      - uid: llt-consumer-group-empty
+        title: Kafka Consumer Group Has No Members
+        condition: C
+        for: 2m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: page
+        annotations:
+          summary: 'A required Kafka consumer group (location-db-writer, presence-projector, or broadcaster) has 0 active members'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: min(kafka_consumergroup_members{consumergroup=~"location-db-writer|presence-projector|broadcaster-.*"})
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [1], type: lt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 8. Host disk usage > 80% (§5.7)
+      - uid: llt-disk-usage-high
+        title: Host Disk Usage Above 80%
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: ticket
+        annotations:
+          summary: 'Root filesystem disk utilization exceeded 80%'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: max(1 - (node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"}))
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [0.8], type: gt }
+                  operator: { type: and }
+                  reducer: { type: last }
+
+      # 9. TLS certificate expiry < 14 days (§5.7)
+      - uid: llt-tls-cert-expiry
+        title: TLS Certificate Expiring Within 14 Days
+        condition: C
+        for: 15m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: page
+        annotations:
+          summary: 'Public HTTPS certificate expires in less than 14 days'
+        data:
+          - refId: A
+            relativeTimeRange: { from: 900, to: 0 }
+            datasourceUid: prometheus
+            model:
+              expr: min(probe_ssl_earliest_cert_expiry - time())
+              instant: true
+              refId: A
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { params: [1209600], type: lt }
+                  operator: { type: and }
+                  reducer: { type: last }
