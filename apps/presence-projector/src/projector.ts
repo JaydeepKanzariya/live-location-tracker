@@ -9,6 +9,13 @@ import {
   type UserLastLocation,
 } from '@llt/contracts';
 import type { BatchContext, ConsumedMessage, ConsumerHandle, EventBus } from '@llt/kafka';
+import {
+  extractSpanLinks,
+  getTracer,
+  SpanKind,
+  SpanStatusCode,
+  type PresenceProjectorMetrics,
+} from '@llt/observability';
 import type { Logger } from 'pino';
 import type { PresenceProjectionStore } from './presence-store.js';
 
@@ -30,12 +37,15 @@ export interface PresenceProjectorOptions {
   leaderId?: string;
   userTtlSec: number;
   logger: Logger;
+  metrics?: PresenceProjectorMetrics;
   now?: () => number;
   newId?: () => string;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
+
+const getProjectorTracer = () => getTracer('@llt/presence-projector');
 
 function toPresenceEntry(event: LocationUpdatedEvent, msg: ConsumedMessage): PresenceEntry {
   return {
@@ -116,6 +126,38 @@ export class PresenceProjector {
   async handleBatch(batch: BatchContext): Promise<void> {
     if (this.stopped || batch.messages.length === 0) return;
 
+    const links = extractSpanLinks(batch.messages);
+    return getProjectorTracer().startActiveSpan(
+      'kafka.consume',
+      {
+        kind: SpanKind.CONSUMER,
+        links,
+        attributes: {
+          'messaging.system': 'kafka',
+          'messaging.destination.name': batch.topic,
+          'messaging.operation.type': 'receive',
+          'messaging.consumer.group.name': this.options.groupId,
+          'messaging.destination.partition.id': String(batch.partition),
+          'messaging.batch.message_count': batch.messages.length,
+        },
+      },
+      async (batchSpan) => {
+        try {
+          await this.handleBatchInner(batch);
+        } catch (err) {
+          batchSpan.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        } finally {
+          batchSpan.end();
+        }
+      },
+    );
+  }
+
+  private async handleBatchInner(batch: BatchContext): Promise<void> {
     const lastMessage = batch.messages[batch.messages.length - 1];
     if (!lastMessage) return;
 
@@ -178,12 +220,14 @@ export class PresenceProjector {
 
   private async processMessage(msg: ConsumedMessage): Promise<void> {
     this.eventsConsumedTotal += 1;
+    this.options.metrics?.eventsConsumedTotal.inc({ group: this.options.groupId });
     if (msg.value === null) return; // tombstone
 
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(msg.value);
     } catch (err) {
+      this.options.metrics?.eventsInvalidTotal.inc({ reason: 'invalid_json' });
       await this.sendToDlq(msg, err instanceof Error ? err.message : 'invalid JSON');
       return;
     }
@@ -191,6 +235,7 @@ export class PresenceProjector {
     if (msg.topic === this.options.locationTopic) {
       const validated = LocationUpdatedEventSchema.safeParse(parsedJson);
       if (!validated.success) {
+        this.options.metrics?.eventsInvalidTotal.inc({ reason: 'schema_invalid' });
         await this.sendToDlq(msg, validated.error.message);
         return;
       }
@@ -201,6 +246,7 @@ export class PresenceProjector {
     if (msg.topic === this.options.presenceTopic) {
       const validated = PresenceEventSchema.safeParse(parsedJson);
       if (!validated.success) {
+        this.options.metrics?.eventsInvalidTotal.inc({ reason: 'schema_invalid' });
         await this.sendToDlq(msg, validated.error.message);
         return;
       }
@@ -223,7 +269,29 @@ export class PresenceProjector {
     }
 
     const entry = toPresenceEntry(event, msg);
-    const applied = await this.options.store.upsertLocation(entry, this.options.userTtlSec);
+    const applied = await getProjectorTracer().startActiveSpan(
+      'redis.geoadd',
+      {
+        kind: SpanKind.CLIENT,
+        attributes: {
+          'db.system.name': 'redis',
+          'db.operation.name': 'GEOADD',
+        },
+      },
+      async (span) => {
+        try {
+          return await this.options.store.upsertLocation(entry, this.options.userTtlSec);
+        } catch (err) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        } finally {
+          span.end();
+        }
+      },
+    );
     if (!applied) {
       this.skippedOutOfOrder += 1;
       return;
@@ -308,6 +376,7 @@ export class PresenceProjector {
           });
           await this.options.store.removeIfNotNewer(stale.userId, stale.lastSeenAt);
           this.staleUsersEmitted += 1;
+          this.options.metrics?.staleUsersEmittedTotal.inc();
           emittedThisSweep += 1;
         } catch (userErr) {
           this.options.logger.error(
@@ -328,6 +397,7 @@ export class PresenceProjector {
 
   private async sendToDlq(msg: ConsumedMessage, errorMessage: string): Promise<void> {
     this.eventsInvalidTotal += 1;
+    this.options.metrics?.dlqRecordsTotal.inc({ group: this.options.groupId });
     this.options.logger.warn(
       { topic: msg.topic, partition: msg.partition, offset: msg.offset },
       'poison record routed to DLQ by presence-projector',

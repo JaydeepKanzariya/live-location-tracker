@@ -1,6 +1,12 @@
 import { GatewayEnvSchema, loadConfig } from '@llt/config';
 import { KafkaEventBus } from '@llt/kafka';
-import { createLogger } from '@llt/observability';
+import {
+  createGatewayMetrics,
+  createLogger,
+  shutdownOtelSdk,
+  startInternalObservabilityServer,
+  type InternalObservabilityServer,
+} from '@llt/observability';
 import { Redis } from 'ioredis';
 import pg from 'pg';
 import { buildGateway } from './app.js';
@@ -13,6 +19,7 @@ import {
 
 const config = loadConfig(GatewayEnvSchema);
 const logger = createLogger({ service: `gateway:${config.INSTANCE_ID}`, level: config.LOG_LEVEL });
+const metrics = createGatewayMetrics(`gateway:${config.INSTANCE_ID}`);
 
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 redis.on('error', (err) => logger.error({ err: err.message }, 'redis error'));
@@ -61,8 +68,17 @@ const oidc = new OpenIdClientProvider({
 });
 
 async function main(): Promise<void> {
+  let obsServer: InternalObservabilityServer | null = null;
+  if (config.METRICS_PORT > 0) {
+    obsServer = await startInternalObservabilityServer({
+      port: config.METRICS_PORT,
+      registry: metrics.registry,
+      logger,
+    });
+  }
+
   await bus.connect();
-  const gateway = await buildGateway({ config, redis, bus, oidc, db, logger });
+  const gateway = await buildGateway({ config, redis, bus, oidc, db, logger, metrics });
   const port = await gateway.start();
   logger.info({ port, instanceId: config.INSTANCE_ID }, 'gateway listening');
 
@@ -77,6 +93,8 @@ async function main(): Promise<void> {
       await bus.disconnect();
       await redis.quit();
       await db.close();
+      await obsServer?.close();
+      await shutdownOtelSdk();
     } catch (err) {
       // A failed shutdown must not look like a clean one to the orchestrator.
       exitCode = 1;

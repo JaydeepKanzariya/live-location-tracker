@@ -1,6 +1,7 @@
 import type { GatewayEnv } from '@llt/config';
 import { KAFKA_HEADERS, PresenceOfflineEventSchema } from '@llt/contracts';
 import type { EventBus } from '@llt/kafka';
+import type { GatewayMetrics } from '@llt/observability';
 import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyRateLimit from '@fastify/rate-limit';
@@ -48,6 +49,8 @@ export interface GatewayDeps {
   socketHeartbeatIntervalMs?: number;
   /** Enable Socket.IO Redis adapter for cross-pod control events (#11). Defaults to config.SOCKET_REDIS_ADAPTER. */
   enableRedisAdapter?: boolean;
+  /** Optional Prometheus metrics registry/instruments (created by `src/index.ts` in production). */
+  metrics?: GatewayMetrics;
   /** How long `stop()` spreads socket disconnects over. Default 10 s (plan 05); tests use 0. */
   drainMs?: number;
 }
@@ -144,6 +147,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     maxAgeMs: config.LOCATION_MAX_AGE_MS,
     maxSpeedMps: config.LOCATION_MAX_SPEED_MPS,
     logger,
+    ...(deps.metrics ? { metrics: deps.metrics } : {}),
   });
 
   const publishPresenceOffline = async (
@@ -213,6 +217,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       ? { socketHeartbeatIntervalMs: deps.socketHeartbeatIntervalMs }
       : {}),
     ...(socketAdapter ? { adapter: socketAdapter } : {}),
+    ...(deps.metrics ? { metrics: deps.metrics } : {}),
     sweepIntervalMs: deps.sweepIntervalMs ?? 5_000,
   });
 
@@ -232,6 +237,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
       max: config.RATE_LIMIT_AUTH_MAX,
       timeWindow: config.RATE_LIMIT_AUTH_WINDOW_MS,
     },
+    ...(deps.metrics ? { metrics: deps.metrics } : {}),
     onSessionEnded: sockets.endSession,
   });
 
@@ -276,6 +282,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     flushIntervalMs: deps.flushIntervalMs ?? 150,
     staleAfterMs: config.LOCATION_STALE_AFTER_MS,
     logger,
+    ...(deps.metrics ? { metrics: deps.metrics } : {}),
   });
 
   return {

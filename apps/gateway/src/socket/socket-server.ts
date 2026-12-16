@@ -7,7 +7,7 @@ import {
   type SessionSettings,
   type SessionUser,
 } from '@llt/contracts';
-import { hashUserId } from '@llt/observability';
+import { hashUserId, type GatewayMetrics } from '@llt/observability';
 import { parse as parseCookie } from 'cookie';
 import type { Logger } from 'pino';
 import { Server, type Socket } from 'socket.io';
@@ -58,6 +58,7 @@ export interface SocketServerDeps {
   socketHeartbeatIntervalMs?: number;
   /** Optional Socket.IO adapter factory (e.g. `@socket.io/redis-adapter`) for cross-pod control events (#11). */
   adapter?: Parameters<GatewayServer['adapter']>[0];
+  metrics?: Pick<GatewayMetrics, 'socketConnections' | 'locationUpdatesTotal'>;
   /** How often connected sockets are re-checked for an expired session. */
   sweepIntervalMs: number;
   now?: () => number;
@@ -217,6 +218,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
     const { user, sessionId } = socket.data;
     let isSharing = false;
     socket.data.presenceRegistered = false;
+    deps.metrics?.socketConnections.inc();
 
     // Register this specific socketId in `presence:sockets:<sub>` with a short lease TTL.
     // On disconnect, `unregisterSocket` runs ONLY if registration actually succeeded, so a
@@ -255,6 +257,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
       try {
         // Every event re-checks the session (slides the idle timeout while the user is active).
         if (!(await store.get(socket.data.sessionId))) {
+          deps.metrics?.locationUpdatesTotal.inc({ result: 'session_expired' });
           reply({ ok: false, code: 'SESSION_EXPIRED' });
           expire(socket);
           return;
@@ -265,6 +268,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
         }
         reply(ackResult);
       } catch (err) {
+        deps.metrics?.locationUpdatesTotal.inc({ result: 'unavailable' });
         logger.error({ err: err instanceof Error ? err.message : String(err) }, 'update crashed');
         reply({ ok: false, code: 'UNAVAILABLE' });
       }
@@ -292,6 +296,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
     });
 
     socket.on('disconnect', () => {
+      deps.metrics?.socketConnections.dec();
       const wasSharing = isSharing;
       isSharing = false;
       logger.debug({ user: hashUserId(user.sub), wasSharing }, 'socket disconnected');

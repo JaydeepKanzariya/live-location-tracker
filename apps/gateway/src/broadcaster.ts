@@ -6,6 +6,14 @@ import {
   type PresenceEntry,
 } from '@llt/contracts';
 import type { ConsumedMessage, ConsumerHandle, EventBus } from '@llt/kafka';
+import {
+  extractTraceContext,
+  getTracer,
+  SpanKind,
+  SpanStatusCode,
+  type GatewayMetrics,
+  type Link,
+} from '@llt/observability';
 import type { Logger } from 'pino';
 import { AUTHENTICATED_ROOM, type GatewayServer } from './socket/socket-server.js';
 
@@ -35,8 +43,19 @@ export interface BroadcasterOptions {
    */
   staleAfterMs: number;
   logger: Logger;
+  metrics?: Pick<
+    GatewayMetrics,
+    | 'socketEmitBatchSize'
+    | 'locationE2eLatencySeconds'
+    | 'eventsConsumedTotal'
+    | 'eventsInvalidTotal'
+    | 'dlqRecordsTotal'
+  >;
   now?: () => number;
 }
+
+const getGatewayTracer = () => getTracer('@llt/gateway');
+const MAX_BATCH_LINKS = 128;
 
 export function toPresenceEntry(
   event: LocationUpdatedEvent,
@@ -66,6 +85,7 @@ export function toPresenceEntry(
  */
 export class Broadcaster {
   private pending = new Map<string, PresenceEntry>();
+  private pendingLinks: Link[] = [];
   /** Short-lived offline tombstones (`userId -> offlineAtMs`) so in-flight pre-offline
    *  `location-updates` from the other topic cannot resurrect a ghost marker on live maps. */
   private readonly offlineTombstones = new Map<string, number>();
@@ -116,100 +136,160 @@ export class Broadcaster {
   }
 
   private async onMessage(msg: ConsumedMessage): Promise<void> {
-    const { bus, logger } = this.options;
+    const { bus, logger, groupId, metrics } = this.options;
     const presenceTopic = this.options.presenceTopic ?? TOPIC_NAMES.PRESENCE_EVENTS;
+    const parentCtx = extractTraceContext(msg.headers);
 
-    try {
-      if (msg.value === null) return; // tombstone: nothing to show
-      const parsedJson: unknown = JSON.parse(msg.value);
-      const now = (this.options.now ?? Date.now)();
+    return getGatewayTracer().startActiveSpan(
+      'kafka.consume',
+      {
+        kind: SpanKind.CONSUMER,
+        attributes: {
+          'messaging.system': 'kafka',
+          'messaging.destination.name': msg.topic,
+          'messaging.operation.type': 'receive',
+          'messaging.consumer.group.name': groupId,
+          'messaging.destination.partition.id': String(msg.partition),
+          'messaging.kafka.offset': msg.offset,
+        },
+      },
+      parentCtx,
+      async (span) => {
+        metrics?.eventsConsumedTotal.inc({ group: groupId });
+        try {
+          if (msg.value === null) return; // tombstone: nothing to show
+          const parsedJson: unknown = JSON.parse(msg.value);
+          const now = (this.options.now ?? Date.now)();
 
-      if (msg.topic === presenceTopic) {
-        const presenceEvent = PresenceEventSchema.parse(parsedJson);
-        if (now - presenceEvent.occurredAt > this.options.staleAfterMs) {
-          this.skippedStale += 1;
-          return;
-        }
-        if (presenceEvent.type === 'presence.offline' || presenceEvent.type === 'presence.stale') {
-          const eventTs =
-            presenceEvent.type === 'presence.offline'
-              ? presenceEvent.occurredAt
-              : presenceEvent.lastSeenAt;
-          const newestSeen = this.lastSeenAt.get(presenceEvent.userId);
-          // Ignore an offline/stale event older than the newest live update seen for this user.
-          if (newestSeen !== undefined && newestSeen > eventTs) {
-            this.skippedStale += 1;
+          if (msg.topic === presenceTopic) {
+            const presenceEvent = PresenceEventSchema.parse(parsedJson);
+            if (now - presenceEvent.occurredAt > this.options.staleAfterMs) {
+              this.skippedStale += 1;
+              return;
+            }
+            if (
+              presenceEvent.type === 'presence.offline' ||
+              presenceEvent.type === 'presence.stale'
+            ) {
+              const eventTs =
+                presenceEvent.type === 'presence.offline'
+                  ? presenceEvent.occurredAt
+                  : presenceEvent.lastSeenAt;
+              const newestSeen = this.lastSeenAt.get(presenceEvent.userId);
+              // Ignore an offline/stale event older than the newest live update seen for this user.
+              if (newestSeen !== undefined && newestSeen > eventTs) {
+                this.skippedStale += 1;
+                return;
+              }
+              const buffered = this.pending.get(presenceEvent.userId);
+              if (buffered && buffered.receivedAt <= eventTs) {
+                this.pending.delete(presenceEvent.userId);
+              }
+              this.recordOfflineTombstone(presenceEvent.userId, eventTs, now);
+              this.localAuthenticatedRoom().emit('user:offline', {
+                userId: presenceEvent.userId,
+                reason: presenceEvent.type === 'presence.offline' ? presenceEvent.reason : 'stale',
+              });
+            }
             return;
           }
-          const buffered = this.pending.get(presenceEvent.userId);
-          if (buffered && buffered.receivedAt <= eventTs) {
-            this.pending.delete(presenceEvent.userId);
-          }
-          this.recordOfflineTombstone(presenceEvent.userId, eventTs, now);
-          this.localAuthenticatedRoom().emit('user:offline', {
-            userId: presenceEvent.userId,
-            reason: presenceEvent.type === 'presence.offline' ? presenceEvent.reason : 'stale',
-          });
-        }
-        return;
-      }
 
-      const event = LocationUpdatedEventSchema.parse(parsedJson);
-      if (now - event.receivedAt > this.options.staleAfterMs) {
-        this.skippedStale += 1; // history is the history-writer's job, the live map skips it
-        return;
-      }
-      const offlineAt = this.offlineTombstones.get(event.userId);
-      if (offlineAt !== undefined) {
-        if (event.receivedAt <= offlineAt) {
-          this.skippedStale += 1;
-          return;
-        }
-        // Strictly newer update after offline -> user resumed sharing.
-        this.offlineTombstones.delete(event.userId);
-      }
-      const prevSeen = this.lastSeenAt.get(event.userId);
-      if (prevSeen === undefined || event.receivedAt > prevSeen) {
-        this.lastSeenAt.set(event.userId, event.receivedAt);
-        if (this.lastSeenAt.size > 10_000) {
-          const ttlMs = Math.max(this.options.staleAfterMs * 2, 120_000);
-          for (const [uid, ts] of this.lastSeenAt) {
-            if (now - ts > ttlMs) this.lastSeenAt.delete(uid);
+          const event = LocationUpdatedEventSchema.parse(parsedJson);
+          if (now - event.receivedAt > this.options.staleAfterMs) {
+            this.skippedStale += 1; // history is the history-writer's job, the live map skips it
+            return;
           }
+          const offlineAt = this.offlineTombstones.get(event.userId);
+          if (offlineAt !== undefined) {
+            if (event.receivedAt <= offlineAt) {
+              this.skippedStale += 1;
+              return;
+            }
+            // Strictly newer update after offline -> user resumed sharing.
+            this.offlineTombstones.delete(event.userId);
+          }
+          const prevSeen = this.lastSeenAt.get(event.userId);
+          if (prevSeen === undefined || event.receivedAt > prevSeen) {
+            this.lastSeenAt.set(event.userId, event.receivedAt);
+            if (this.lastSeenAt.size > 10_000) {
+              const ttlMs = Math.max(this.options.staleAfterMs * 2, 120_000);
+              for (const [uid, ts] of this.lastSeenAt) {
+                if (now - ts > ttlMs) this.lastSeenAt.delete(uid);
+              }
+            }
+          }
+          const entry = toPresenceEntry(event, msg);
+          const current = this.pending.get(entry.userId);
+          // Partitions are per user, so order is normally kept; this guards against the odd retry.
+          if (!current || entry.receivedAt >= current.receivedAt) {
+            this.pending.set(entry.userId, entry);
+          }
+          if (this.pendingLinks.length < MAX_BATCH_LINKS) {
+            this.pendingLinks.push({ context: span.spanContext() });
+          }
+        } catch (err) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: err instanceof Error ? err.message : String(err),
+          });
+          metrics?.eventsInvalidTotal.inc({ reason: 'broadcaster_parse' });
+          // A bad record must not stop the consumer. Park it in the DLQ and carry on.
+          logger.warn(
+            { topic: msg.topic, partition: msg.partition, offset: msg.offset },
+            'unparseable record sent to DLQ by broadcaster',
+          );
+          await bus
+            .publishDlq({
+              sourceTopic: msg.topic,
+              sourcePartition: msg.partition,
+              sourceOffset: msg.offset,
+              key: msg.key,
+              rawValue: msg.value,
+              errorMessage: err instanceof Error ? err.message : String(err),
+              ...(this.options.dlqTopic ? { dlqTopic: this.options.dlqTopic } : {}),
+            })
+            .then(() => {
+              metrics?.dlqRecordsTotal.inc({ group: groupId });
+            })
+            .catch((dlqErr: unknown) =>
+              logger.error({ err: String(dlqErr) }, 'could not publish to DLQ'),
+            );
+        } finally {
+          span.end();
         }
-      }
-      const entry = toPresenceEntry(event, msg);
-      const current = this.pending.get(entry.userId);
-      // Partitions are per user, so order is normally kept; this guards against the odd retry.
-      if (!current || entry.receivedAt >= current.receivedAt) this.pending.set(entry.userId, entry);
-    } catch (err) {
-      // A bad record must not stop the consumer. Park it in the DLQ and carry on.
-      logger.warn(
-        { topic: msg.topic, partition: msg.partition, offset: msg.offset },
-        'unparseable record sent to DLQ by broadcaster',
-      );
-      await bus
-        .publishDlq({
-          sourceTopic: msg.topic,
-          sourcePartition: msg.partition,
-          sourceOffset: msg.offset,
-          key: msg.key,
-          rawValue: msg.value,
-          errorMessage: err instanceof Error ? err.message : String(err),
-          ...(this.options.dlqTopic ? { dlqTopic: this.options.dlqTopic } : {}),
-        })
-        .catch((dlqErr: unknown) =>
-          logger.error({ err: String(dlqErr) }, 'could not publish to DLQ'),
-        );
-    }
+      },
+    );
   }
 
   /** Sends everything collected so far. Exposed for tests; normally called by the timer. */
   flush(): void {
     if (this.pending.size === 0) return;
     const batch = [...this.pending.values()];
+    const links = this.pendingLinks;
     this.pending = new Map();
-    this.localAuthenticatedRoom().emit('location:batch', batch);
+    this.pendingLinks = [];
+
+    const nowMs = (this.options.now ?? Date.now)();
+    const emitSpan = getGatewayTracer().startSpan('socket.emit location:batch', {
+      kind: SpanKind.PRODUCER,
+      links,
+      attributes: {
+        'socket.batch.size': batch.length,
+        'messaging.consumer.group.name': this.options.groupId,
+      },
+    });
+    try {
+      this.localAuthenticatedRoom().emit('location:batch', batch);
+      this.options.metrics?.socketEmitBatchSize.observe(batch.length);
+      if (this.options.metrics) {
+        for (const entry of batch) {
+          const lagSec = Math.max(0, (nowMs - entry.occurredAt) / 1_000);
+          this.options.metrics.locationE2eLatencySeconds.observe(lagSec);
+        }
+      }
+    } finally {
+      emitSpan.end();
+    }
   }
 
   async stop(): Promise<void> {

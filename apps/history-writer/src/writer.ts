@@ -1,5 +1,12 @@
 import { LocationUpdatedEventSchema } from '@llt/contracts';
 import type { BatchContext, ConsumedMessage, ConsumerHandle, EventBus } from '@llt/kafka';
+import {
+  extractSpanLinks,
+  getTracer,
+  SpanKind,
+  SpanStatusCode,
+  type HistoryWriterMetrics,
+} from '@llt/observability';
 import type { Logger } from 'pino';
 import {
   planBatchWrites,
@@ -12,6 +19,7 @@ import type { HistoryRepository, WriteBatchResult } from './repository.js';
 
 const DEFAULT_MAX_TRACKED_USERS = 100_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 3_000;
+const getHistoryWriterTracer = () => getTracer('@llt/history-writer');
 
 /**
  * Bounded LRU map using JS Map insertion order (oldest entry first).
@@ -76,6 +84,7 @@ export interface HistoryWriterOptions {
   batchMaxSize: number;
   downsample: DownsampleOptions;
   logger: Logger;
+  metrics?: HistoryWriterMetrics;
   /** DLQ topic for poison records (KAFKA_DLQ_TOPIC); defaults to the bus default when unset. */
   dlqTopic?: string;
   /** Cap on cached per-user downsampling entries in memory (default 100,000). */
@@ -261,23 +270,61 @@ export class HistoryWriter {
     batch: BatchContext,
     messages: readonly ConsumedMessage[],
   ): Promise<void> {
-    const { logger } = this.options;
+    const links = extractSpanLinks(messages);
+    return getHistoryWriterTracer().startActiveSpan(
+      'kafka.consume',
+      {
+        kind: SpanKind.CONSUMER,
+        links,
+        attributes: {
+          'messaging.system': 'kafka',
+          'messaging.destination.name': batch.topic,
+          'messaging.operation.type': 'receive',
+          'messaging.consumer.group.name': this.options.groupId,
+          'messaging.destination.partition.id': String(batch.partition),
+          'messaging.batch.message_count': messages.length,
+        },
+      },
+      async (batchSpan) => {
+        try {
+          await this.processChunkInner(batch, messages);
+        } catch (err) {
+          batchSpan.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        } finally {
+          batchSpan.end();
+        }
+      },
+    );
+  }
+
+  private async processChunkInner(
+    batch: BatchContext,
+    messages: readonly ConsumedMessage[],
+  ): Promise<void> {
+    const { logger, metrics, groupId } = this.options;
     const validRecords: ValidatedRecord[] = [];
 
     for (const msg of messages) {
       this.eventsConsumedTotal += 1;
+      metrics?.eventsConsumedTotal.inc({ group: groupId });
       if (msg.value === null) continue; // tombstone: nothing to persist
 
       let parsedJson: unknown;
       try {
         parsedJson = JSON.parse(msg.value);
       } catch (err) {
+        metrics?.eventsInvalidTotal.inc({ reason: 'invalid_json' });
         await this.sendToDlq(batch, msg, err instanceof Error ? err.message : 'invalid JSON');
         continue;
       }
 
       const validated = LocationUpdatedEventSchema.safeParse(parsedJson);
       if (!validated.success) {
+        metrics?.eventsInvalidTotal.inc({ reason: 'schema_invalid' });
         await this.sendToDlq(batch, msg, validated.error.message);
         continue;
       }
@@ -317,7 +364,7 @@ export class HistoryWriter {
       try {
         const lastKeptView = await this.loadLastKeptForBatch(validItems, batch.partition);
         const plan = planBatchWrites(validItems, lastKeptView, this.options.downsample);
-        const result = await this.options.repo.writeBatch(plan);
+        const result = await this.writeBatchTraced(plan);
 
         if (paused) {
           batch.resume();
@@ -381,6 +428,8 @@ export class HistoryWriter {
     this.rowsInsertedTotal += writeResult.historyInserted;
     this.downsampledTotal += committedPlan.skippedDownsampled;
     this.skippedOutOfOrderTotal += committedPlan.skippedOutOfOrder;
+    metrics?.dbRowsInsertedTotal.inc(writeResult.historyInserted);
+    metrics?.historyDownsampledTotal.inc(committedPlan.skippedDownsampled);
 
     // Test-only fault-injection hook (unused in production; see history-writer.integration.test.ts).
     if (this.options.onAfterDbCommitBeforeOffsetCommit) {
@@ -442,7 +491,7 @@ export class HistoryWriter {
             const singleItems = [record.item];
             const lastKeptView = await this.loadLastKeptForBatch(singleItems, batch.partition);
             const plan = planBatchWrites(singleItems, lastKeptView, this.options.downsample);
-            const result = await this.options.repo.writeBatch(plan);
+            const result = await this.writeBatchTraced(plan);
 
             if (paused) {
               batch.resume();
@@ -453,6 +502,8 @@ export class HistoryWriter {
             this.rowsInsertedTotal += result.historyInserted;
             this.downsampledTotal += plan.skippedDownsampled;
             this.skippedOutOfOrderTotal += plan.skippedOutOfOrder;
+            this.options.metrics?.dbRowsInsertedTotal.inc(result.historyInserted);
+            this.options.metrics?.historyDownsampledTotal.inc(plan.skippedDownsampled);
             if (plan.historyRows.length > 0 || plan.latestRows.length > 0) {
               anyDbWriteCommitted = true;
             }
@@ -628,9 +679,42 @@ export class HistoryWriter {
     }
 
     this.eventsInvalidTotal += 1;
+    this.options.metrics?.dlqRecordsTotal.inc({ group: this.options.groupId });
     this.options.logger.warn(
       { topic: msg.topic, partition: msg.partition, offset: msg.offset, reason: errorMessage },
       'poison location record routed to DLQ',
+    );
+  }
+
+  private async writeBatchTraced(plan: WritePlan): Promise<WriteBatchResult> {
+    return getHistoryWriterTracer().startActiveSpan(
+      'db.insert',
+      {
+        kind: SpanKind.CLIENT,
+        attributes: {
+          'db.system.name': 'postgresql',
+          'db.operation.name': 'INSERT',
+          'db.collection.name': 'location_history',
+          'db.batch.size': plan.historyRows.length,
+        },
+      },
+      async (span) => {
+        const startMs = performance.now();
+        try {
+          return await this.options.repo.writeBatch(plan);
+        } catch (err) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: err instanceof Error ? err.message : String(err),
+          });
+          throw err;
+        } finally {
+          this.options.metrics?.dbBatchDurationSeconds.observe(
+            (performance.now() - startMs) / 1_000,
+          );
+          span.end();
+        }
+      },
     );
   }
 

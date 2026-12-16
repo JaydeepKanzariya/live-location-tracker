@@ -1,6 +1,7 @@
 import { TOPIC_NAMES, type LocationUpdatedEvent } from '@llt/contracts';
 import { InMemoryEventBus, type BatchContext, type ConsumedMessage } from '@llt/kafka';
-import { createLogger } from '@llt/observability';
+import { createHistoryWriterMetrics, createLogger, getTracer } from '@llt/observability';
+import { installInMemorySpanCapture } from '@llt/observability/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { KeptPoint, WritePlan } from './planner.js';
 import type { HistoryRepository, WriteBatchResult } from './repository.js';
@@ -829,5 +830,76 @@ describe('HistoryWriter (unit)', () => {
     expect(seedSpy).toHaveBeenLastCalledWith(['user-p0']);
 
     await writer.stop();
+  });
+
+  it('[§5.6] batch consumer attaches span links to producer spans, records db.insert + metrics, and never logs lat/lng/raw sub in spans', async () => {
+    const capture = installInMemorySpanCapture();
+    try {
+      const bus = new InMemoryEventBus(1);
+      await bus.connect();
+      const repo = new FakeRepo();
+      const metrics = createHistoryWriterMetrics('history-writer-test');
+      const writer = new HistoryWriter({
+        bus,
+        repo,
+        topic: TOPIC_NAMES.LOCATION_UPDATES,
+        groupId: 'location-db-writer',
+        batchMaxSize: 500,
+        downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+        logger: createLogger({ service: 'test', level: 'silent' }),
+        metrics,
+      });
+      await writer.start();
+
+      const rawSub = 'raw-hw-oidc-sub-alice';
+      const tracer = getTracer('producer-test');
+      let producerSpanId = '';
+      await tracer.startActiveSpan('kafka.produce', async (span) => {
+        producerSpanId = span.spanContext().spanId;
+        await bus.publish({
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          key: rawSub,
+          value: JSON.stringify(
+            validEvent({
+              userId: rawSub,
+              position: {
+                lat: 23.022599,
+                lng: 72.571488,
+                accuracyM: 10,
+                headingDeg: null,
+                speedMps: null,
+              },
+            }),
+          ),
+        });
+        span.end();
+      });
+
+      const spans = capture.getSpans();
+      const consumeSpan = spans.find((s) => s.name === 'kafka.consume');
+      const dbSpan = spans.find((s) => s.name === 'db.insert');
+      expect(consumeSpan).toBeDefined();
+      expect(dbSpan).toBeDefined();
+      expect(consumeSpan!.links.some((l) => l.context.spanId === producerSpanId)).toBe(true);
+
+      for (const span of spans) {
+        for (const [k, v] of Object.entries(span.attributes)) {
+          expect(k.toLowerCase()).not.toContain('lat');
+          expect(k.toLowerCase()).not.toContain('lng');
+          expect(String(v)).not.toContain(rawSub);
+          expect(String(v)).not.toContain('23.022599');
+          expect(String(v)).not.toContain('72.571488');
+        }
+      }
+
+      const prom = await metrics.registry.metrics();
+      expect(prom).toContain('db_rows_inserted_total{service="history-writer-test"} 1');
+      expect(prom).toContain(
+        'events_consumed_total{group="location-db-writer",service="history-writer-test"} 1',
+      );
+      await writer.stop();
+    } finally {
+      await capture.restore();
+    }
   });
 });
