@@ -764,4 +764,70 @@ describe('HistoryWriter (unit)', () => {
     expect(dlqRecords[0]?.headers?.['x-error']).toContain('23503');
     expect(committed).toEqual(['12']);
   });
+
+  it('[#9] evicts cached userState for revoked partitions on rebalance while preserving retained partitions', async () => {
+    const bus = new InMemoryEventBus(2);
+    await bus.connect();
+    const repo = new FakeRepo();
+    const seedSpy = vi.spyOn(repo, 'getLastKeptForUsers');
+
+    const writer = new HistoryWriter({
+      bus,
+      repo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+    await writer.start();
+
+    const makeBatch = (partition: number, userId: string, offset: string, receivedAt: number) => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition,
+      messages: [
+        {
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition,
+          offset,
+          key: userId,
+          value: JSON.stringify(validEvent({ userId, receivedAt, occurredAt: receivedAt - 10 })),
+          headers: {},
+          timestamp: String(receivedAt),
+        },
+      ],
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+
+    // Populate cache for user-p0 on partition 0 and user-p1 on partition 1.
+    await writer.handleBatch(makeBatch(0, 'user-p0', '0', NOW));
+    await writer.handleBatch(makeBatch(1, 'user-p1', '0', NOW));
+    expect(writer.trackedUserCount).toBe(2);
+    expect(seedSpy).toHaveBeenCalledTimes(2);
+
+    // Rebalance revokes partition 0 only.
+    await bus.triggerPartitionsRevoked('location-db-writer', [
+      { topic: TOPIC_NAMES.LOCATION_UPDATES, partition: 0 },
+    ]);
+    expect(writer.trackedUserCount).toBe(1);
+
+    // user-p1 (still owned on partition 1) stays cached: zero extra DB lookup.
+    await writer.handleBatch(makeBatch(1, 'user-p1', '1', NOW + 5_000));
+    expect(seedSpy).toHaveBeenCalledTimes(2);
+
+    // When partition 0 returns, user-p0 is re-seeded from DB rather than using stale pre-rebalance state.
+    repo.lastKept.set('user-p0', {
+      eventId: crypto.randomUUID(),
+      lat: 23.0225,
+      lng: 72.5714,
+      receivedAt: NOW + 10_000,
+    });
+    await writer.handleBatch(makeBatch(0, 'user-p0', '1', NOW + 15_000));
+    expect(seedSpy).toHaveBeenCalledTimes(3);
+    expect(seedSpy).toHaveBeenLastCalledWith(['user-p0']);
+
+    await writer.stop();
+  });
 });

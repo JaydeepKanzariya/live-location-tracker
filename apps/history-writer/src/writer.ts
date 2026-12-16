@@ -54,6 +54,17 @@ export class BoundedLruMap<K, V> {
     }
     this.map.set(key, value);
   }
+
+  deleteWhere(predicate: (value: V, key: K) => boolean): number {
+    let removed = 0;
+    for (const [key, value] of this.map) {
+      if (predicate(value, key)) {
+        this.map.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
 }
 
 export interface HistoryWriterOptions {
@@ -177,9 +188,14 @@ function chunkMessages(messages: readonly ConsumedMessage[], size: number): Cons
  *   backoff + jitter so consumer membership stays alive across 60 s+ outages on both Confluent
  *   and KafkaJS drivers, and resumes once healthy.
  */
+interface CachedUserState {
+  partition: number;
+  kept: KeptPoint | null;
+}
+
 export class HistoryWriter {
-  /** `null` = checked DB, user had no stored rows yet; `KeptPoint` = latest kept history row. */
-  private readonly userState: BoundedLruMap<string, KeptPoint | null>;
+  /** `kept: null` = checked DB, user had no stored rows yet; `KeptPoint` = latest kept history row. */
+  private readonly userState: BoundedLruMap<string, CachedUserState>;
   private consumer: ConsumerHandle | undefined;
   private stopped = false;
 
@@ -199,6 +215,16 @@ export class HistoryWriter {
     return this.userState.size;
   }
 
+  /**
+   * Evicts cached per-user downsampling state for partitions revoked during a Kafka rebalance (#9),
+   * so returning partitions always re-seed from TimescaleDB rather than reusing stale pre-rebalance state.
+   */
+  evictPartitions(partitions: ReadonlyArray<number>): number {
+    if (partitions.length === 0) return 0;
+    const revoked = new Set(partitions);
+    return this.userState.deleteWhere((state) => revoked.has(state.partition));
+  }
+
   async start(): Promise<void> {
     this.stopped = false;
     const { bus, groupId, topic, logger } = this.options;
@@ -208,6 +234,13 @@ export class HistoryWriter {
         topics: [topic],
         fromBeginning: true, // replay retained events when a brand-new writer group starts
         autoCommit: false, // manual commit strictly AFTER Postgres COMMIT
+        onPartitionsRevoked: (revoked) => {
+          const partitions = revoked.filter((tp) => tp.topic === topic).map((tp) => tp.partition);
+          const evicted = this.evictPartitions(partitions);
+          if (partitions.length > 0) {
+            logger.info({ partitions, evicted }, 'evicted userState for revoked partitions');
+          }
+        },
       },
       async (batch) => this.handleBatch(batch),
     );
@@ -282,7 +315,7 @@ export class HistoryWriter {
 
     while (!this.stopped) {
       try {
-        const lastKeptView = await this.loadLastKeptForBatch(validItems);
+        const lastKeptView = await this.loadLastKeptForBatch(validItems, batch.partition);
         const plan = planBatchWrites(validItems, lastKeptView, this.options.downsample);
         const result = await this.options.repo.writeBatch(plan);
 
@@ -344,7 +377,7 @@ export class HistoryWriter {
 
     // Advance per-user downsampling state ONLY after the DB transaction committed, and only from
     // rows that were actually inserted (rows filtered by an erasure marker must not become state).
-    this.advanceUserState(committedPlan, writeResult);
+    this.advanceUserState(committedPlan, writeResult, batch.partition);
     this.rowsInsertedTotal += writeResult.historyInserted;
     this.downsampledTotal += committedPlan.skippedDownsampled;
     this.skippedOutOfOrderTotal += committedPlan.skippedOutOfOrder;
@@ -407,7 +440,7 @@ export class HistoryWriter {
         while (!this.stopped) {
           try {
             const singleItems = [record.item];
-            const lastKeptView = await this.loadLastKeptForBatch(singleItems);
+            const lastKeptView = await this.loadLastKeptForBatch(singleItems, batch.partition);
             const plan = planBatchWrites(singleItems, lastKeptView, this.options.downsample);
             const result = await this.options.repo.writeBatch(plan);
 
@@ -416,7 +449,7 @@ export class HistoryWriter {
               paused = false;
             }
 
-            this.advanceUserState(plan, result);
+            this.advanceUserState(plan, result, batch.partition);
             this.rowsInsertedTotal += result.historyInserted;
             this.downsampledTotal += plan.skippedDownsampled;
             this.skippedOutOfOrderTotal += plan.skippedOutOfOrder;
@@ -492,7 +525,7 @@ export class HistoryWriter {
     const erasedAt = await this.options.repo.getErasedAtForUsers(userIds);
     for (const [userId, erasedAtMs] of erasedAt) {
       const state = this.userState.get(userId);
-      if (state && state.receivedAt <= erasedAtMs) {
+      if (state?.kept && state.kept.receivedAt <= erasedAtMs) {
         this.userState.delete(userId);
       }
     }
@@ -503,10 +536,10 @@ export class HistoryWriter {
    * insert (filtered by an erasure marker, or already present) is not trusted as state: the user's
    * state is dropped and re-seeded from `location_history` on their next event.
    */
-  private advanceUserState(plan: WritePlan, result: WriteBatchResult): void {
+  private advanceUserState(plan: WritePlan, result: WriteBatchResult, partition: number): void {
     for (const [userId, kept] of plan.keptUpdates) {
       if (result.insertedEventIds.has(kept.eventId)) {
-        this.userState.set(userId, kept);
+        this.userState.set(userId, { partition, kept });
       } else {
         this.userState.delete(userId);
       }
@@ -515,6 +548,7 @@ export class HistoryWriter {
 
   private async loadLastKeptForBatch(
     items: readonly ValidatedBatchItem[],
+    partition: number,
   ): Promise<Map<string, KeptPoint>> {
     const batchUserIds = [...new Set(items.map((i) => i.event.userId))];
     await this.dropErasedState(batchUserIds);
@@ -528,14 +562,14 @@ export class HistoryWriter {
     if (unknown.length > 0) {
       const fromDb = await this.options.repo.getLastKeptForUsers(unknown);
       for (const userId of unknown) {
-        this.userState.set(userId, fromDb.get(userId) ?? null);
+        this.userState.set(userId, { partition, kept: fromDb.get(userId) ?? null });
       }
     }
 
     const view = new Map<string, KeptPoint>();
     for (const userId of batchUserIds) {
       const state = this.userState.get(userId);
-      if (state) view.set(userId, state);
+      if (state?.kept) view.set(userId, state.kept);
     }
     return view;
   }
