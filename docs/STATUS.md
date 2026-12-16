@@ -8,8 +8,120 @@
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 - **Phase 3.1 (Login page polish): DONE 2026-12-08.** Merged to `main` via PR #6 (merge commit `4365eae`); CI green on `main`.
 - **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): DONE 2026-12-09.** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (Parts A + B) merged via PR #12 (merge commit `d483a0c`); PR 2 (Part C history playback scrubber + Part D 8 approved HUD/live-map polish items) merged via PR #13 (merge commit `f75b2d7`). CI green on `main` after both merges. e2e is now 8 tests, 24/24 at `--repeat-each=3`; initial JS 162.87 KB gzip.
-- **Phase 4 (Production-grade): NOT STARTED.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24; Phase 3.2 is merged, so it can start from the current `main`.
+- **Phase 4 (Production-grade): IN PROGRESS (local/CI/container/observability/multi-replica code & verification DONE 2026-12-17; awaiting owner VM/DNS/secrets for live deploy, alert drill, 1k load test, and real phone test).** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24.
 - Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
+
+---
+
+## Phase 4 — Production-Grade (`phase-4/production`)
+
+### Owner decisions confirmed
+- **D1–D7:** All recommended defaults confirmed (4 vCPU / 16 GB Ubuntu 24.04 VM + separate load generator; `app.`/`auth.`/`grafana.` hostnames; Keycloak 26 production mode on Postgres; observability stack on same VM behind auth with memory limits; GHCR by git SHA + SBOM + cosign keyless signing; approval-gated GitHub Actions `deploy` workflow + manual `infra/deploy/deploy.sh`; 2 gateways + 1 history-writer + 2 presence-projectors).
+- **Keycloak `/admin`:** Blocked publicly at Caddy (`403`); reachable only over SSH tunnel (`docs/RUNBOOK.md`).
+- **Backups:** Nightly `pg_dump` to host directory outside Docker volumes (`/var/backups/live-location-tracker`) with SHA-256 checksums, 14-day retention, and documented off-host sync.
+
+### What was built (local Steps 1–7)
+1. **Multi-replica production fixes & Known Limits #6–#13 (`§5.11`):**
+   - **#6 Pipelined socket-lease heartbeat:** `RedisGatewayPresenceStore.refreshSockets()` batches lease refreshes in chunks of 200 via Redis pipelines instead of sequential RTTs.
+   - **#7 Mid-heartbeat disconnect race:** `socket-server.ts` awaits any in-flight heartbeat pass before `unregisterSocket` and immediately unregisters sockets that disconnected mid-pass.
+   - **#8 Stale-sweep leader lock:** `RedisPresenceProjectionStore.acquireSweepLock` / `releaseSweepLock` (`SET NX PX` + compare-and-delete Lua) deduplicates stale sweeps across multiple `presence-projector` replicas with renewal and immediate release on `SIGTERM`.
+   - **#9 Partition rebalance cache eviction:** Added `onPartitionsRevoked` hook to `EventBus` / `KafkaEventBus` (Confluent `rebalance_cb` + KafkaJS `REBALANCING` + `InMemoryEventBus.triggerPartitionsRevoked`); `HistoryWriter.evictPartitions()` evicts revoked partitions from `userState`.
+   - **#10 Separate gateway Postgres pools:** `PostgresGatewayDatabase` routes `upsertUser` to `authPool` (`GATEWAY_AUTH_PG_POOL_MAX`, default `5`) and history REST routes to `historyPool` (`GATEWAY_HISTORY_PG_POOL_MAX`, default `10`).
+   - **#11 Socket.IO Redis adapter (control events only):** Wired `@socket.io/redis-adapter` (using `ioredis.duplicate()`) in `apps/gateway/src/app.ts` for instant cross-pod `auth:expired` / logout; `Broadcaster` and `gateway.stop()` drain strictly use `io.local` so live location fan-out stays Kafka-only (Rule 1) and rolling deploys never disturb sockets on peer replicas. `gateway.stop()` made idempotent.
+   - **#12 Dual-driver CI stack matrix:** Added `stack-tests` matrix (`[confluent, kafkajs]`) in `.github/workflows/ci.yml`.
+   - **#13 Stable `INSTANCE_ID` + offset retention:** Production Compose pins `INSTANCE_ID=gateway-1` / `gateway-2` and broker `KAFKA_OFFSETS_RETENTION_MINUTES=1440` (24 h).
+2. **OpenTelemetry tracing, Prometheus metrics & trace-correlated logs (`§5.6`):**
+   - `@llt/observability/sdk` preload (`packages/observability/src/sdk.ts`) exporting OTLP/HTTP traces to OTel Collector (disabled when `OTEL_SDK_DISABLED=true`, in tests, or with empty endpoint; supports `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`).
+   - Pino `mixin()` automatically injects active `trace_id` and `span_id` into JSON logs for Tempo -> Loki correlation while keeping coordinate/secret redaction intact.
+   - `prom-client` metrics registries (`socket_connections`, `location_updates_total{result}`, `kafka_produce_duration_seconds`, `socket_emit_batch_size`, `location_e2e_latency_seconds`, `auth_callbacks_total{result}`, `events_consumed_total{group}`, `events_invalid_total{reason}`, `db_batch_duration_seconds`, `db_rows_inserted_total`, `history_downsampled_total`, `dlq_records_total{group}`, `presence_stale_emitted_total`, plus default `nodejs_eventloop_lag_seconds` / `p99`) exposed on dedicated internal `METRICS_PORT` (`9464`/`9465`/`9466`) alongside `/healthz`.
+   - Spans wired across `gateway` (`socket location:update`, `redis dedupe`, `redis ratelimit`, `kafka.produce`, `kafka.consume`, `socket.emit location:batch`), `history-writer` (`kafka.consume` with batch **span links** + `db.insert`), and `presence-projector` (`kafka.consume` with batch **span links** + `redis.geoadd`). Privacy unit tests assert zero `lat`/`lng`/raw `sub` in span attributes or metric labels.
+3. **Container images, Caddy & production Keycloak (`§5.2`, `§5.4`, `§5.5`):**
+   - `.dockerignore` excluding prototype, `.env*`, docs, and tests.
+   - Turbo-pruned multi-stage Dockerfiles (`apps/gateway/Dockerfile`, `apps/history-writer/Dockerfile`, `apps/presence-projector/Dockerfile`, `apps/simulator/Dockerfile`) targeting digest-pinned `gcr.io/distroless/nodejs22-debian12:nonroot` (librdkafka `2.16.0` loads cleanly; install-time-only `@mapbox/node-pre-gyp`/`tar` stripped before runtime stage), `ENTRYPOINT ["/nodejs/bin/node", ...]` so `SIGTERM` hits PID 1 directly, OCI labels.
+   - `infra/caddy/Dockerfile` + `infra/caddy/Caddyfile`: builds `@llt/web` static assets (`sourcemap: false`), serves SPA with immutable hashed asset caching and `no-cache` HTML, proxies `/auth/*`, `/api/*`, `/socket.io/*` to `gateway-1` + `gateway-2` with `lb_policy cookie llt_gw_affinity` + active `/readyz` checks, blocks `/metrics` (`404`) and Keycloak `/admin` (`403`), enforces security headers + configurable CSP (`worker-src 'self'`, `server.arcgisonline.com`, `wss://{$APP_DOMAIN}`).
+   - `infra/keycloak/Dockerfile` + `tracker-realm.prod.template.json` + `render-prod-realm.sh`: bakes `infra/keycloak/themes/signal` **before** `kc.sh build` (`start --optimized`, theme caching on, Postgres DB, `loginTheme: signal`, single-locale `en`, `registrationAllowed: false`, brute-force protection, 12-char password policy, HTTPS-only redirect URIs).
+4. **Standalone production Compose & observability stack (`§5.3`, `§5.7`):**
+   - `infra/compose/docker-compose.prod.yml` (standalone; **only Caddy publishes 80/443**; memory limits totaling ~12.2 GB, log rotation, healthchecks, `no-new-privileges`, `cap_drop: [ALL]`, `read_only` + `tmpfs` where supported; Redis password + AOF; dedicated Keycloak Postgres DB via `infra/postgres/init-keycloak-db.sh`; Kafka `auto.create.topics.enable=false`, 6 partitions, 72 h retention, 24 h offset retention).
+   - `infra/observability/*` (OTel Collector with memory_limiter/batch, Tempo 48 h retention, Prometheus 7 d / 5 GB retention, Loki 7 d retention, Grafana Alloy log shipper, Blackbox Exporter for TLS cert expiry) and `infra/grafana/*` (provisioned Prometheus/Tempo/Loki datasources with `trace_id` trace-to-logs link, 4 JSON dashboards: `live-overview`, `kafka`, `history-pipeline`, `host`, and 9 alert rules as code).
+   - `.env.production.example` (complete, zero secrets) and updated `.env.example`.
+5. **CI/CD, supply chain & operational tooling (`§5.1`, `§5.2`, `§5.8`, `§5.12`):**
+   - `.github/workflows/ci.yml`: all Actions pinned to full 40-char commit SHAs, minimal per-job `permissions:`, `web-e2e` preserved on dev Compose (`retries: 0`), `stack-tests` matrix (`confluent` + `kafkajs`), `infra/ci/audit-prod-deps.mjs` production dependency audit gate, web bundle OTel-exclusion check, Buildx image matrix (6 services) with Trivy SARIF upload + fixable `CRITICAL` gate + SBOM/provenance + GHCR push by SHA + keyless cosign signing on `main`.
+   - `.github/workflows/deploy.yml` (`workflow_dispatch`, protected `production` environment, `concurrency`, cosign verification, SSH rolling deploy + smoke test + automatic rollback), `.github/workflows/codeql.yml`, `.github/dependabot.yml` (grouped weekly), `SECURITY.md`, `.github/PULL_REQUEST_TEMPLATE.md`.
+   - `infra/deploy/{deploy.sh,rollback.sh,smoke-test.mjs,backup-postgres.sh,restore-postgres.sh}`, `infra/loadtest/*` (Artillery + real-OIDC session provisioning + same-machine e2e latency probe), `docs/DEPLOY.md`, `docs/RUNBOOK.md`.
+
+### Esri tile terms check (`§5.10`, Known limit #22)
+- Inspected `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer?f=pjson` and Esri's Master License Agreement (`https://www.esri.com/en-us/legal/terms/full-master-agreement`) and item metadata (`https://goto.arcgisonline.com/maps/World_Dark_Gray_Base`) on 2026-12-17:
+  - **Status:** The legacy raster `World_Dark_Gray_Base` / `World_Light_Gray_Base` tile endpoints are marked `"In mature support; no longer updated."`
+  - **Terms & attribution:** Esri requires visible attribution (`Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community` — already displayed in Leaflet's attribution control) and prohibits bulk caching/scraping. Under Esri's current ArcGIS Location Platform / Developer Terms, public programmatic access is governed by an ArcGIS Developer account (free non-commercial Essentials tier for student demos) with a scoped API key.
+  - **Owner decision before public deploy:** Either (a) keep Esri Canvas with visible attribution for the short-lived non-commercial student demo (or register a free ArcGIS Developer Essentials key), or (b) switch basemap tiles to **Stadia Alidade Smooth Dark/Light** or **MapTiler** (free non-commercial tier with a domain-restricted key never committed to git).
+
+### Verified locally on 2026-12-17 (Windows 11, Node v24.22.1, Docker 29.9.3)
+- `npm run v1:format:check`: **clean** (`All matched files use Prettier code style!`).
+- `npm run v1:lint`: **0 errors, 0 warnings**.
+- `npm run v1:typecheck`: **13/13** tasks passed.
+- `npm run v1:build`: **9/9** packages built cleanly; `@llt/web` initial JS gzip = **158.81 kB** (`index` `110.84 kB` + `leaflet` `47.97 kB`, under `200 KB` budget), **0** `@opentelemetry` references in `apps/web/dist`, **0** `.map` files (`sourcemap: false`).
+- `npm run v1:test`: **254/254** unit tests passed (`gateway` 107, `web` 39, `config` 37, `contracts` 21, `history-writer` 21, `kafka` 12, `presence-projector` 10, `observability` 7).
+- `npm test` (v0 prototype): **14/14** passed.
+- `node infra/ci/audit-prod-deps.mjs`: **passed** (0 blocking high/critical production advisories; `ws` advisory resolved; only install-time-only `tar@7.5.24` under `@mapbox/node-pre-gyp` allowed and stripped from runtime Docker stages).
+- `test:integration` (real Docker Testcontainers):
+  - `@llt/presence-projector`: **6/6** passed (incl. `[#8]` real-Redis two-projector leader lock + failover).
+  - `@llt/history-writer`: **7/7** passed (real TimescaleDB + PostGIS).
+  - `@llt/gateway`: **67/67** passed (incl. `[#6]` 1,000-socket pipelined vs sequential benchmark, `[#7]` mid-heartbeat disconnect race, `[#11]` two-gateway Socket.IO Redis adapter cross-pod logout + Rule 1 + rolling drain).
+- `docker compose --env-file .env.production.example -f infra/compose/docker-compose.prod.yml config -q`: **exit 0**.
+- Real Docker image builds (`docker build`): all **6/6** images built cleanly (`gateway`, `history-writer`, `presence-projector`, `simulator`, `caddy`, `keycloak`); all confirmed non-root (`nonroot` / `1000`); `caddy validate --config /etc/caddy/Caddyfile` returned **`Valid configuration`**.
+- Real distroless container runtime check (`llt-gateway:verify` against local Compose): `/readyz` returned **HTTP 200** (`{"status":"ready","redisOk":true,"kafkaOk":true}`), `/metrics` served `socket_connections` + `nodejs_eventloop_lag_seconds`, and `docker stop -t 15` logged `"signal":"SIGTERM","msg":"shutting down"`, disconnected Kafka consumer/producer cleanly, and exited **`0`**.
+- `npm run test:stack -w @llt/gateway`:
+  - `KAFKA_DRIVER=confluent`: **8/8** passed (`114.28 s`).
+  - `KAFKA_DRIVER=kafkajs`: **8/8** passed (`127.94 s`).
+- `npm run test:e2e`: **8/8** passed (`3.7 m`, `retries: 0`).
+- `gitleaks detect --source /repo --no-banner`: **120 commits scanned, 0 leaks found**.
+
+### Not yet done (awaiting owner VM, domain/DNS, GitHub `production` environment & alert contact point)
+- Live VM deploy via GitHub Actions `deploy` workflow (`§5.8`), SSL Labs (`>= A`) & security-headers (`>= A`) grades, enforced CSP console check, and live Keycloak `signal` theme + `__Host-sid` browser verification (`§5.4`, `§5.5`).
+- Live screenshots in `docs/screenshots/phase-4/`: cross-service Tempo trace + Tempo-to-Loki log link, 3+ Grafana dashboards with live data, deliberate `history-writer` lag alert firing & resolving, and automatic rollback demonstration with a bad build (`§5.6`–`§5.8`).
+- Backup + tested restore on VM (`§5.8`) and external uptime check setup.
+- 1,000-socket steady-state (10+ min) + spike + 3 resilience drills from a separate load generator recorded in `docs/LOAD-TEST.md` (`§5.9`).
+- Real phone test on iOS Safari & Android Chrome (`§5.10`, checklist in `docs/DEPLOY.md`).
+
+### How to run and verify Phase 4
+```bash
+# 1. Local static, audit, build & unit gates
+npm ci
+node infra/ci/audit-prod-deps.mjs
+npm run v1:format:check && npm run v1:lint && npm run v1:typecheck && npm run v1:build
+npm run v1:test && npm test
+
+# 2. Real-Docker integration, full-stack (both drivers), and Playwright e2e
+npm run test:integration -w @llt/presence-projector
+npm run test:integration -w @llt/history-writer
+npm run test:integration -w @llt/gateway
+npm run v1:infra:up && bash infra/compose/smoke-test.sh && npm run v1:db:migrate
+KAFKA_DRIVER=confluent npm run test:stack -w @llt/gateway
+KAFKA_DRIVER=kafkajs npm run test:stack -w @llt/gateway
+npm run test:e2e
+docker compose -f infra/compose/docker-compose.yml down -v
+
+# 3. Validate production Compose & build container images locally
+docker compose --env-file .env.production.example -f infra/compose/docker-compose.prod.yml config -q
+docker build -f apps/gateway/Dockerfile -t llt-gateway:local .
+docker build -f apps/history-writer/Dockerfile -t llt-history-writer:local .
+docker build -f apps/presence-projector/Dockerfile -t llt-presence-projector:local .
+docker build -f infra/caddy/Dockerfile -t llt-caddy:local .
+docker build -f infra/keycloak/Dockerfile -t llt-keycloak:local .
+
+# 4. Production VM deploy, rollback, backup/restore & load test (see docs/DEPLOY.md & docs/RUNBOOK.md)
+bash infra/deploy/deploy.sh <40-char-sha>
+bash infra/deploy/rollback.sh
+bash infra/deploy/backup-postgres.sh
+bash infra/deploy/restore-postgres.sh <backup-dir> --confirm
+```
+
+### Files that matter most (Phase 4)
+- **Multi-replica & config:** `packages/config/src/index.ts`, `packages/kafka/src/event-bus.ts`, `packages/kafka/src/kafka-adapter.ts`, `apps/gateway/src/app.ts`, `apps/gateway/src/broadcaster.ts`, `apps/gateway/src/socket/socket-server.ts`, `apps/gateway/src/presence/presence-reader.ts`, `apps/gateway/src/db/postgres.ts`, `apps/history-writer/src/writer.ts`, `apps/presence-projector/src/presence-store.ts`, `apps/presence-projector/src/projector.ts`
+- **Observability:** `packages/observability/src/{sdk.ts,otel.ts,metrics.ts,logger.ts,testing.ts}`, `apps/gateway/src/location/pipeline.ts`, `apps/gateway/src/observability.test.ts`
+- **Containers, edge & Compose:** `.dockerignore`, `apps/{gateway,history-writer,presence-projector,simulator}/Dockerfile`, `infra/caddy/{Dockerfile,Caddyfile}`, `infra/keycloak/{Dockerfile,tracker-realm.prod.template.json,render-prod-realm.sh}`, `infra/compose/docker-compose.prod.yml`, `infra/postgres/init-keycloak-db.sh`, `.env.production.example`
+- **Grafana & OTel stack:** `infra/observability/{otel-collector.yaml,tempo.yaml,prometheus.yml,loki.yaml,alloy.river,blackbox.yml}`, `infra/grafana/provisioning/**`, `infra/grafana/dashboards/{live-overview,kafka,history-pipeline,host}.json`
+- **CI/CD, ops & loadtest:** `.github/workflows/{ci.yml,deploy.yml,codeql.yml}`, `.github/dependabot.yml`, `SECURITY.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `infra/ci/audit-prod-deps.mjs`, `infra/deploy/*`, `infra/loadtest/*`, `docs/DEPLOY.md`, `docs/RUNBOOK.md`
 
 ---
 
@@ -299,14 +411,14 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 3. **Plausibility check (fail-open on Redis read error):** If reading `loc:last:<sub>` from Redis throws, the pipeline logs at `WARN` and fails open (accepts the update as if there were no previous fix).
 4. **Right-to-erasure (`DELETE /api/locations/history`):** `users.erased_at` (stamped with PostgreSQL `now()` and serialized via `FOR SHARE` / `FOR UPDATE` locks) prevents `history-writer` from re-inserting pre-delete events still in Kafka lag, and `clearPresence` writes `presence:offline:<sub>` (`120 s` TTL) + deletes Redis live presence; however: (a) if the user stays actively sharing after deleting, subsequent updates (`receivedAt > erased_at`) insert new rows; (b) pre-delete records on `location-updates` remain in Kafka broker log segments until topic retention (`24 h` dev / `72 h` prod) expires; and (c) `receivedAt` is stamped on the ingesting gateway pod's clock while `erased_at` uses the Postgres clock, so pod-vs-DB clock skew can affect events right on the delete boundary (consistent across pods, but not eliminated).
 5. **Stale sweep race (`presence.stale`):** `presence-projector` publishes `presence.stale` between `findStaleUsers` and `removeIfNotNewer`. If a user sends a fresh location update in that narrow instant, `removeIfNotNewer` sees the newer `receivedAt` and skips the Redis removal, while connected clients briefly receive a `user:offline` event that the new location update immediately corrects.
-6. **Socket lease heartbeat scaling (`gateway`):** The `20 s` socket lease heartbeat refreshes connected sockets sequentially (one Redis round trip each). At roughly `20k+` concurrent sockets per pod, a single pass could exceed the `60 s` lease TTL and trigger false offlines. Mitigation: pipeline or batch the refreshes.
-7. **Mid-heartbeat disconnect race (`gateway`):** A socket that disconnects while a lease heartbeat pass is in flight can be re-registered after its `unregisterSocket` runs; it then lingers up to `60 s` and can suppress `presence.offline` during the `5 s` grace check (the `30 s` `presence-projector` stale sweep still removes the user).
-8. **Multi-replica stale sweep deduplication (`presence-projector`):** Multiple `presence-projector` replicas each sweep the shared `presence:lastseen` sorted set and can publish duplicate `presence.stale` events for the same user (idempotent downstream; a `SET NX PX` leader lock is a planned follow-up).
-9. **Partition rebalance cache (`history-writer`):** `userState` (`BoundedLruMap`) is not yet cleared per revoked partition on Kafka rebalance, so a returning partition could reuse a stale `lastKept` until evicted or overwritten.
-10. **History REST pool (`gateway`):** `GET /api/locations/history` and `DELETE /api/locations/history` share the `max: 5` Postgres pool with background login upserts (rate-limited via `@fastify/rate-limit`, but a separate pool is a planned follow-up).
-11. **No Socket.IO Redis adapter (Phase 4):** Logout and session expiry reach sockets on other gateway pods only through the `5 s` session-expiry sweep. Planned for Phase 4 multi-pod scaling.
-12. **`test:stack` CI driver coverage:** CI runs `test:stack` on the `confluent` driver only; the `kafkajs` fallback stack run is executed locally.
-13. **Hostname-based `INSTANCE_ID` & orphan broadcaster groups:** In production, ephemeral pod hostnames can leave orphan `broadcaster-<INSTANCE_ID>` consumer groups because Plan 04's short `offsets.retention.minutes` is not configured in Compose.
+6. **~~Socket lease heartbeat scaling (`gateway`)~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+7. **~~Mid-heartbeat disconnect race (`gateway`)~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+8. **~~Multi-replica stale sweep deduplication (`presence-projector`)~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+9. **~~Partition rebalance cache (`history-writer`)~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+10. **~~History REST pool (`gateway`)~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+11. **~~No Socket.IO Redis adapter (`gateway`)~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+12. **~~`test:stack` CI driver coverage~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
+13. **~~Hostname-based `INSTANCE_ID` & orphan broadcaster groups~~ RESOLVED in Phase 4** — see "Resolved in Phase 4" below.
 14. **KafkaJS fallback assignment strategy:** The pure-JS `kafkajs` fallback driver does not use `cooperative-sticky` partition assignment (the default `confluent` driver does).
 15. **In-process replay crash simulation:** The Phase 2 replay integration test injects `SimulatedCrashError` in-process between DB `COMMIT` and Kafka `commitOffset` rather than sending `SIGKILL` to an external child process.
 16. **Shared anonymous auth rate-limit bucket (`gateway`):** Anonymous `/auth/login`, `/auth/callback`, and unauthenticated `/auth/me` share one per-IP bucket (`rl:http:auth:ip:<ip>`), so a frontend polling `/auth/me` while signed out eats the login budget. Revisit in Phase 3.
@@ -319,6 +431,20 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 23. **Vite dev WebSocket proxy `ECONNABORTED` log noise:** When a browser tab closes or navigates away (e.g. during RP-initiated logout), Vite's dev-server WS proxy logs `ws proxy error: Error: write ECONNABORTED`. Benign in local dev; production Phase 4 uses Caddy as the reverse proxy.
 24. **Anonymous `/auth/me` rate-limit bucket (#16):** Resolved on the client by calling `/auth/me` strictly once on load (no polling, no focus refetch, no retry on 401/403/429) and rendering a dedicated `"Too many attempts"` card on `429`. Splitting unauthenticated `/auth/me` from `/auth/login` on the gateway remains optional if shared NATs ever hit 30 loads/min.
 25. **Plausibility rejection after long travel while desktop tab is hidden (`web` + `gateway`):** Because the Part A Web Worker keeps heartbeating the last known coordinates every `15 s` while a desktop tab is hidden, each accepted heartbeat refreshes `loc:last:<sub>` (`60 s` TTL) with the old position and a fresh server `receivedAt`. If a device moves more than roughly `4.5 km` without a fresh GPS callback while hidden, the fresh fix sent on tab return is compared over ~15 s rather than the full hidden duration and is rejected as `> 300 m/s` (`INVALID_PAYLOAD`) until `loc:last:<sub>` expires (up to `60 s`) — the same family as Known limit #2. The client does not work around the gateway check and does not report a rejected catch-up as `"live again"`.
+26. **Install-time-only `tar@7.5.24` transitive under `@mapbox/node-pre-gyp` (`@confluentinc/kafka-javascript`):** `@mapbox/node-pre-gyp@2.0.3` relies on `tar@7`'s streaming `tar.extract()` API (`tar@8` breaks Linux `npm ci` binary extraction), so `npm audit` flags `tar <= 8.0.1` in lockfile resolution. Neither `tar` nor `@mapbox/node-pre-gyp` is imported at runtime, and every production Dockerfile strips both before copying `node_modules` into the distroless runtime image; `infra/ci/audit-prod-deps.mjs` gates CI on all other `high`/`critical` production advisories.
+27. **Single-VM Kafka RF=1 & single-VM observability (`infra`):** Production runs a single Kafka KRaft broker (`replication-factor=1`) and co-located observability (OTel Collector, Tempo, Prometheus, Loki, Alloy, Grafana) on the same 16 GB VM. Documented trade-off for a single-VM student demo; multi-broker Kafka and externalized observability remain in "Future roadmap".
+
+### Resolved in Phase 4
+| Limit | Fix | Proving test |
+|---|---|---|
+| **#6** | Pipelined `RedisGatewayPresenceStore.refreshSockets()` in chunks of 200 | `apps/gateway/src/integration/gateway.integration.test.ts` (`[#6]` 1,000-socket pipeline benchmark) |
+| **#7** | Await in-flight heartbeat before `unregisterSocket` + post-pass unregister for mid-pass disconnects | `apps/gateway/src/integration/gateway.integration.test.ts` (`[#7]` mid-heartbeat disconnect race) |
+| **#8** | Redis `SET NX PX` + compare-and-delete stale-sweep leader lock in `presence-projector` | `apps/presence-projector/src/projector.test.ts` + `presence-projector.integration.test.ts` (`[#8]`) |
+| **#9** | `onPartitionsRevoked` rebalance hook + `HistoryWriter.evictPartitions()` | `apps/history-writer/src/writer.test.ts` (`[#9]`) |
+| **#10** | Separate `authPool` (`GATEWAY_AUTH_PG_POOL_MAX`) & `historyPool` (`GATEWAY_HISTORY_PG_POOL_MAX`) | `apps/gateway/src/db/postgres.test.ts` (`[#10]`) + `packages/config/src/config.test.ts` |
+| **#11** | `@socket.io/redis-adapter` for cross-pod `auth:expired`; `io.local` for `Broadcaster` (Rule 1) & rolling drain | `apps/gateway/src/integration/gateway.integration.test.ts` (`[#11]`) |
+| **#12** | Dual-driver `stack-tests` matrix (`confluent`, `kafkajs`) in `.github/workflows/ci.yml` | Verified locally on both drivers (8/8 each) and wired in CI |
+| **#13** | Stable `INSTANCE_ID=gateway-1` / `gateway-2` in prod Compose + `KAFKA_OFFSETS_RETENTION_MINUTES=1440` | `packages/config/src/config.test.ts` (`[#13]`) + `infra/compose/docker-compose.prod.yml` |
 
 ---
 
@@ -353,6 +479,10 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 | Basemap tile provider (Phase 3) | CARTO Dark Matter / Voyager (`basemaps.cartocdn.com`) | Esri World Dark Gray Canvas / Light Gray Canvas + Reference label layers (`server.arcgisonline.com`) | Anonymous CARTO raster tile URLs now return `"API KEY REQUIRED"` watermark tiles (`ETag: "wm-da89c20e77c1-dark"`); Esri Canvas provides matching minimalist dark/light non-OSM tiles with no API key required |
 | Login page visual decisions (Phase 3.1, updated Phase 3.2 PR 1) | Plan §9: solid login card over a dark map; light theme follows saved theme elsewhere | Login stays **always dark**; card stays **solid** (depth from specular rim and shadow layers only, no glass); themed Keycloak login page (`signal` theme, parent `keycloak.v2`, zero `.ftl` overrides) implemented in Phase 3.2 PR 1 with dev realm/Compose wiring | Consistent dark hero with no light/dark flash; safest text contrast over a bright map; seamless visual continuity through Keycloak login with zero external requests and zero `.ftl` upgrade risk |
 | Logout form content-type (Phase 3 gateway fix) | `POST /auth/logout` had no form body parser | Added an `application/x-www-form-urlencoded` content-type parser scoped to `/auth/logout` only (encapsulated Fastify scope, body ignored, 1 KB limit) in `apps/gateway/src/auth/routes.ts` | Plain HTML `<form method="POST" action="/auth/logout">` sends `application/x-www-form-urlencoded` by default, which Fastify rejected with `415 FST_ERR_CTP_INVALID_MEDIA_TYPE` |
+| Socket.IO Redis adapter (Phase 4, `#11`) | `@socket.io/redis-streams-adapter` (plan 05) | `@socket.io/redis-adapter` over `ioredis.duplicate()` (control events only; `io.local` on broadcaster & drain) | `@socket.io/redis-streams-adapter` requires `node-redis`; `@socket.io/redis-adapter` supports the existing `ioredis` client natively with zero extra Redis client library |
+| Health endpoints & metrics (Phase 4, `§5.6`) | `/livez` + OTel metrics exporter (plan 09) | Kept `/healthz` + `prom-client` on internal `METRICS_PORT` (`9464`/`9465`/`9466`) serving `/metrics` & `/healthz` | Preserves existing gateway `/healthz` & `/readyz` contract; gives distroless workers a zero-shell Node `fetch()` healthcheck endpoint |
+| Log shipper & TLS expiry metrics (Phase 4, `§5.7`) | Promtail (plan 09) | Grafana Alloy (`grafana/alloy:v1.7.1`) + Blackbox Exporter (`prom/blackbox-exporter:v0.25.0`) | Grafana Alloy is Promtail's active successor; Blackbox Exporter cleanly probes HTTPS cert expiry (`probe_ssl_earliest_cert_expiry`) without exposing Caddy's admin API |
+| Prod dependency audit gate (Phase 4, `§5.12`) | Raw `npm audit --omit=dev --audit-level=high` | `infra/ci/audit-prod-deps.mjs` wrapping `npm audit --omit=dev --audit-level=high --json` | Allows only the documented install-time-only `tar@7.5.24` chain (`tar@8` breaks `@mapbox/node-pre-gyp@2.0.3` in Linux builds; stripped from distroless runtime images) while failing on all other high/critical prod advisories |
 
 ---
 
