@@ -6,6 +6,7 @@ export const PRESENCE_KEYS = {
   LAST_SEEN: 'presence:lastseen',
   USER_PREFIX: 'presence:user:',
   OFFLINE_PREFIX: 'presence:offline:',
+  SWEEP_LOCK: 'presence:stale-sweep:lock',
 } as const;
 
 /** Default offline tombstone TTL (2 min): comfortably above plausible Kafka lag so in-flight
@@ -36,6 +37,13 @@ export interface PresenceProjectionStore {
    * transient Kafka failure leaves unpublished stale users in Redis for the next sweep.
    */
   findStaleUsers(cutoffMs: number): Promise<StaleUser[]>;
+  /**
+   * Acquires or renews the cluster-wide stale-sweep leader lease (`SET NX PX`, #8) so only one
+   * `presence-projector` replica sweeps `presence:lastseen` at a time.
+   */
+  acquireSweepLock(ownerId: string, ttlMs: number): Promise<boolean>;
+  /** Releases the leader lease strictly if still owned by `ownerId` (compare-and-delete). */
+  releaseSweepLock(ownerId: string): Promise<void>;
 }
 
 const UPSERT_SCRIPT = `
@@ -87,6 +95,26 @@ local removedGeo = redis.call('ZREM', KEYS[1], ARGV[1])
 local removedHash = redis.call('DEL', KEYS[2])
 if removedLast > 0 or removedGeo > 0 or removedHash > 0 then
   return 1
+end
+return 0
+`;
+
+const ACQUIRE_SWEEP_LOCK_SCRIPT = `
+local current = redis.call('GET', KEYS[1])
+if current == false then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', tonumber(ARGV[2]))
+  return 1
+end
+if current == ARGV[1] then
+  redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+  return 1
+end
+return 0
+`;
+
+const RELEASE_SWEEP_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
 end
 return 0
 `;
@@ -163,11 +191,29 @@ export class RedisPresenceProjectionStore implements PresenceProjectionStore {
     }
     return stale;
   }
+
+  async acquireSweepLock(ownerId: string, ttlMs: number): Promise<boolean> {
+    const acquired = (await this.redis.eval(
+      ACQUIRE_SWEEP_LOCK_SCRIPT,
+      1,
+      PRESENCE_KEYS.SWEEP_LOCK,
+      ownerId,
+      String(Math.max(1, Math.floor(ttlMs))),
+    )) as number;
+    return acquired === 1;
+  }
+
+  async releaseSweepLock(ownerId: string): Promise<void> {
+    await this.redis.eval(RELEASE_SWEEP_LOCK_SCRIPT, 1, PRESENCE_KEYS.SWEEP_LOCK, ownerId);
+  }
 }
 
 export class InMemoryPresenceProjectionStore implements PresenceProjectionStore {
   readonly entries = new Map<string, PresenceEntry>();
   readonly offlineTombstones = new Map<string, number>();
+  private sweepLock: { ownerId: string; expiresAt: number } | null = null;
+
+  constructor(private readonly now: () => number = Date.now) {}
 
   async upsertLocation(entry: PresenceEntry, _userTtlSec: number): Promise<boolean> {
     const offlineAt = this.offlineTombstones.get(entry.userId);
@@ -209,5 +255,23 @@ export class InMemoryPresenceProjectionStore implements PresenceProjectionStore 
       }
     }
     return stale;
+  }
+
+  async acquireSweepLock(ownerId: string, ttlMs: number): Promise<boolean> {
+    const currentNow = this.now();
+    if (this.sweepLock && this.sweepLock.expiresAt <= currentNow) {
+      this.sweepLock = null;
+    }
+    if (!this.sweepLock || this.sweepLock.ownerId === ownerId) {
+      this.sweepLock = { ownerId, expiresAt: currentNow + ttlMs };
+      return true;
+    }
+    return false;
+  }
+
+  async releaseSweepLock(ownerId: string): Promise<void> {
+    if (this.sweepLock?.ownerId === ownerId) {
+      this.sweepLock = null;
+    }
   }
 }

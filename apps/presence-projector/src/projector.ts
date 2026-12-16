@@ -24,6 +24,10 @@ export interface PresenceProjectorOptions {
   dlqTopic?: string;
   staleAfterMs: number;
   sweepIntervalMs: number;
+  /** Leader lease TTL (ms) for multi-replica stale sweeps (#8). */
+  sweepLockTtlMs?: number;
+  /** Stable/unique replica identifier for the stale-sweep leader lock (#8). */
+  leaderId?: string;
   userTtlSec: number;
   logger: Logger;
   now?: () => number;
@@ -73,7 +77,10 @@ export class PresenceProjector {
   private consumer: ConsumerHandle | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
   private sweeping = false;
+  private inFlightSweep: Promise<number> | null = null;
   private stopped = false;
+  private readonly leaderId: string;
+  private readonly sweepLockTtlMs: number;
 
   eventsConsumedTotal = 0;
   eventsInvalidTotal = 0;
@@ -81,7 +88,10 @@ export class PresenceProjector {
   skippedOutOfOrder = 0;
   staleUsersEmitted = 0;
 
-  constructor(private readonly options: PresenceProjectorOptions) {}
+  constructor(private readonly options: PresenceProjectorOptions) {
+    this.leaderId = options.leaderId ?? crypto.randomUUID();
+    this.sweepLockTtlMs = options.sweepLockTtlMs ?? Math.max(options.sweepIntervalMs * 3, 15_000);
+  }
 
   async start(): Promise<void> {
     this.stopped = false;
@@ -236,16 +246,44 @@ export class PresenceProjector {
   async sweepStale(): Promise<number> {
     if (this.sweeping || this.stopped) return 0;
     this.sweeping = true;
+    const run = this.runSweepStale();
+    this.inFlightSweep = run;
+    try {
+      return await run;
+    } finally {
+      this.inFlightSweep = null;
+      this.sweeping = false;
+    }
+  }
+
+  private async runSweepStale(): Promise<number> {
     const now = this.options.now ?? Date.now;
     const newId = this.options.newId ?? (() => crypto.randomUUID());
 
     try {
+      const acquired = await this.options.store.acquireSweepLock(
+        this.leaderId,
+        this.sweepLockTtlMs,
+      );
+      if (!acquired) return 0;
+
       const currentNow = now();
+      let lastLockRenewAt = currentNow;
       const cutoff = currentNow - this.options.staleAfterMs;
       const staleUsers = await this.options.store.findStaleUsers(cutoff);
       let emittedThisSweep = 0;
 
       for (const stale of staleUsers) {
+        if (this.stopped) break;
+        const loopNow = now();
+        if (loopNow - lastLockRenewAt >= Math.floor(this.sweepLockTtlMs / 2)) {
+          const renewed = await this.options.store.acquireSweepLock(
+            this.leaderId,
+            this.sweepLockTtlMs,
+          );
+          if (!renewed) break;
+          lastLockRenewAt = loopNow;
+        }
         try {
           const staleEvent = PresenceStaleEventSchema.parse({
             schemaVersion: 1,
@@ -285,8 +323,6 @@ export class PresenceProjector {
         'presence stale sweep failed',
       );
       return 0;
-    } finally {
-      this.sweeping = false;
     }
   }
 
@@ -311,6 +347,10 @@ export class PresenceProjector {
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.inFlightSweep) {
+      await this.inFlightSweep.catch(() => undefined);
+    }
+    await this.options.store.releaseSweepLock(this.leaderId).catch(() => undefined);
     await this.consumer?.stop();
   }
 }

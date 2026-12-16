@@ -414,4 +414,78 @@ describe('PresenceProjector (unit)', () => {
     expect(store.entries.has('alice-sub')).toBe(true);
     expect(committed).toEqual(['1']);
   });
+
+  it('[#8] stale-sweep leader lock: two projector replicas produce only one presence.stale per user and fail over on stop', async () => {
+    let clock = BASE_NOW;
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const store = new InMemoryPresenceProjectionStore(() => clock);
+    const makeProjector = (leaderId: string) =>
+      new PresenceProjector({
+        bus,
+        store,
+        locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+        presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+        lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+        groupId: 'presence-projector',
+        staleAfterMs: 30_000,
+        sweepIntervalMs: 60_000,
+        sweepLockTtlMs: 15_000,
+        leaderId,
+        userTtlSec: 35,
+        logger: createLogger({ service: 'test', level: 'silent' }),
+        now: () => clock,
+      });
+
+    const p1 = makeProjector('projector-1');
+    const p2 = makeProjector('projector-2');
+
+    await store.upsertLocation(
+      {
+        userId: 'alice-sub',
+        displayName: 'Alice',
+        lat: 23.0225,
+        lng: 72.5714,
+        accuracyM: 10,
+        headingDeg: null,
+        speedMps: null,
+        occurredAt: BASE_NOW - 20,
+        receivedAt: BASE_NOW,
+        eventId: crypto.randomUUID(),
+        source: 'gps',
+      },
+      35,
+    );
+
+    clock = BASE_NOW + 35_000;
+    const [n1, n2] = await Promise.all([p1.sweepStale(), p2.sweepStale()]);
+    expect(n1 + n2).toBe(1);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.PRESENCE_EVENTS)).toHaveLength(1);
+
+    // Stop the leader so it releases the lock; replica 2 immediately takes over for the next stale user.
+    const leader = n1 === 1 ? p1 : p2;
+    const follower = n1 === 1 ? p2 : p1;
+    await leader.stop();
+
+    await store.upsertLocation(
+      {
+        userId: 'bob-sub',
+        displayName: 'Bob',
+        lat: 23.03,
+        lng: 72.58,
+        accuracyM: 10,
+        headingDeg: null,
+        speedMps: null,
+        occurredAt: clock - 20,
+        receivedAt: clock,
+        eventId: crypto.randomUUID(),
+        source: 'gps',
+      },
+      35,
+    );
+    clock += 35_000;
+    expect(await follower.sweepStale()).toBe(1);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.PRESENCE_EVENTS)).toHaveLength(2);
+    await follower.stop();
+  });
 });

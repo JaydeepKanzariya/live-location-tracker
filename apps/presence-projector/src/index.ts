@@ -37,6 +37,7 @@ const projector = new PresenceProjector({
   dlqTopic: config.KAFKA_DLQ_TOPIC,
   staleAfterMs: config.LOCATION_STALE_AFTER_MS,
   sweepIntervalMs: config.LOCATION_STALE_SWEEP_MS,
+  sweepLockTtlMs: config.PRESENCE_LEADER_LOCK_TTL_MS,
   userTtlSec: config.PRESENCE_USER_TTL_SEC,
   logger,
 });
