@@ -1,0 +1,43 @@
+# Steady-state 1,000-socket load test (§5.9):
+# Ramps 1,000 authenticated virtual users over 100 s (10 VU/s) and holds for 10+ minutes.
+# 1 in 10 users (100 sharers) emits `location:update` every 3 s; all 1,000 receive `location:batch`.
+#
+# Usage (from a separate load-generator machine):
+#   APP_BASE_URL=https://app.example.com artillery run scenario-steady.yml
+
+config:
+  target: '{{ $processEnvironment.APP_BASE_URL }}'
+  processor: './processor.cjs'
+  engines:
+    socketio-v3: {}
+  phases:
+    - name: ramp-to-1k
+      duration: 100
+      arrivalRate: 10
+  socketio:
+    transports: ['websocket']
+    extraHeaders:
+      origin: '{{ $processEnvironment.APP_BASE_URL }}'
+      cookie: '{{ cookie }}'
+
+scenarios:
+  - name: authenticated-live-user
+    engine: socketio
+    beforeScenario: assignSession
+    flow:
+      - loop:
+          - function: nextLocationPayload
+          - emit:
+              channel: 'location:update'
+              data:
+                eventId: '{{ eventId }}'
+                lat: '{{ lat }}'
+                lng: '{{ lng }}'
+                accuracyM: 8
+                headingDeg: 90
+                speedMps: 1.5
+                occurredAt: '{{ occurredAt }}'
+                source: 'simulated'
+            ifTrue: 'isSharer'
+          - think: 3
+        count: 205

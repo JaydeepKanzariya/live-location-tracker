@@ -1,0 +1,38 @@
+# Short spike test (§5.9): 0 -> 1,000 sockets in 60 s to exercise handshake rate limits
+# and Caddy sticky cookie + WebSocket upgrade throughput.
+#
+# Usage:
+#   APP_BASE_URL=https://app.example.com artillery run scenario-spike.yml
+
+config:
+  target: '{{ $processEnvironment.APP_BASE_URL }}'
+  processor: './processor.cjs'
+  phases:
+    - name: spike-0-to-1k-in-60s
+      duration: 60
+      arrivalRate: 17
+  socketio:
+    transports: ['websocket']
+    extraHeaders:
+      origin: '{{ $processEnvironment.APP_BASE_URL }}'
+      cookie: '{{ cookie }}'
+
+scenarios:
+  - name: spike-connect-and-hold
+    engine: socketio
+    beforeScenario: assignSession
+    flow:
+      - function: nextLocationPayload
+      - emit:
+          channel: 'location:update'
+          data:
+            eventId: '{{ eventId }}'
+            lat: '{{ lat }}'
+            lng: '{{ lng }}'
+            accuracyM: 10
+            headingDeg: null
+            speedMps: null
+            occurredAt: '{{ occurredAt }}'
+            source: 'simulated'
+        ifTrue: 'isSharer'
+      - think: 60

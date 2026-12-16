@@ -1,0 +1,200 @@
+# Production Deployment Guide (Live Location Tracker v1)
+
+This guide covers provisioning, hardening, deploying, and verifying Live Location Tracker v1 on a single Ubuntu 24.04 LTS VM (**4 vCPU / 16 GB RAM / >= 80 GB SSD**, Owner Decisions D1–D7).
+
+---
+
+## 1. Host Provisioning & Hardening (§5.8)
+
+Run as `root` on a fresh Ubuntu 24.04 LTS VM (never commit the VM's IP or SSH keys):
+
+1. **Create non-root sudo & deploy users:**
+   ```bash
+   adduser --disabled-password ops
+   usermod -aG sudo ops
+   mkdir -p /home/ops/.ssh && cp /root/.ssh/authorized_keys /home/ops/.ssh/
+   chown -R ops:ops /home/ops/.ssh && chmod 700 /home/ops/.ssh && chmod 600 /home/ops/.ssh/authorized_keys
+   ```
+   Create a dedicated deploy-only SSH keypair locally (`ssh-keygen -t ed25519 -f id_deploy_llt`), add the public key to `/home/ops/.ssh/authorized_keys`, and store the private key **only** in the GitHub `production` environment secret `DEPLOY_SSH_KEY`.
+
+2. **SSH hardening (keys only, no root or password login):**
+   ```bash
+   cat <<'EOF' | sudo tee /etc/ssh/sshd_config.d/99-hardening.conf
+   PermitRootLogin no
+   PasswordAuthentication no
+   KbdInteractiveAuthentication no
+   PubkeyAuthentication yes
+   X11Forwarding no
+   EOF
+   sudo sshd -t && sudo systemctl reload ssh
+   ```
+
+3. **Firewall (`ufw`) — allow ONLY 22, 80, 443:**
+   ```bash
+   sudo ufw default deny incoming
+   sudo ufw default allow outgoing
+   sudo ufw allow 22/tcp
+   sudo ufw allow 80/tcp
+   sudo ufw allow 443/tcp
+   sudo ufw allow 443/udp
+   sudo ufw --force enable
+   sudo ufw status verbose
+   ```
+   > **Important:** Docker-published ports bypass `ufw`. `infra/compose/docker-compose.prod.yml` publishes ports **only** on `caddy` (`80`, `443`). Never add `ports:` to Kafka, Redis, Postgres, Keycloak, Grafana, or Node containers.
+
+4. **Unattended security upgrades & NTP clock sync (`chrony`):**
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y unattended-upgrades chrony jq git
+   sudo dpkg-reconfigure -plow unattended-upgrades
+   sudo systemctl enable --now chrony
+   chronyc tracking
+   ```
+   Clock accuracy protects right-to-erasure boundaries (Known Limit #4) and Broadcaster timestamp guards (Known Limit #18).
+
+5. **Install Docker Engine (official repo) + daemon log rotation defaults:**
+   ```bash
+   curl -fsSL https://get.docker.com | sudo sh
+   sudo usermod -aG docker ops
+   cat <<'EOF' | sudo tee /etc/docker/daemon.json
+   {
+     "log-driver": "json-file",
+     "log-opts": {
+       "max-size": "10m",
+       "max-file": "5"
+     }
+   }
+   EOF
+   sudo systemctl restart docker
+   ```
+
+6. **Install `cosign` on the VM** (for defense-in-depth signature verification inside `deploy.sh`):
+   Follow the official Sigstore `cosign` Linux amd64 release binary install and verify its checksum.
+
+---
+
+## 2. DNS & Domain Setup (D2)
+
+Create `A` (and optional `AAAA`) DNS records pointing to the VM's public IP:
+- `app.<domain>` — static web SPA + Fastify/Socket.IO gateway
+- `auth.<domain>` — production Keycloak 26 IdP (`/admin` blocked publicly at Caddy)
+- `grafana.<domain>` — Grafana dashboards & Tempo/Loki explorer (login required; anonymous off)
+
+Verify propagation before booting Caddy so Let's Encrypt ACME HTTP-01/TLS-ALPN-01 succeeds immediately:
+```bash
+dig +short app.<domain> auth.<domain> grafana.<domain>
+```
+
+---
+
+## 3. Repository, Secrets & State Directories
+
+```bash
+sudo mkdir -p /opt/live-location-tracker /var/lib/live-location-tracker /var/backups/live-location-tracker
+sudo chown -R ops:ops /opt/live-location-tracker /var/lib/live-location-tracker /var/backups/live-location-tracker
+chmod 700 /var/backups/live-location-tracker
+
+git clone https://github.com/JaydeepKanzariya/live-location-tracker.git /opt/live-location-tracker
+cd /opt/live-location-tracker
+cp .env.production.example .env.production
+chmod 600 .env.production
+```
+
+Generate strong secrets (never reuse dev values):
+```bash
+# Run once per secret field:
+openssl rand -base64 48 | tr -d '\n'; echo   # SESSION_SECRET, OIDC_CLIENT_SECRET, DB/Redis/Admin passwords
+openssl rand -hex 32                         # SESSION_ENCRYPTION_KEY (64 hex chars)
+```
+
+Fill every field in `.env.production`. For the first deploy, set `CSP_HEADER_NAME=Content-Security-Policy-Report-Only`, verify zero CSP violations in browser DevTools across login/map/playback/worker, then switch to `CSP_HEADER_NAME=Content-Security-Policy` and re-run `caddy`.
+
+Authenticate Docker on the VM to pull private/public GHCR images if needed:
+```bash
+echo "<ghcr-read-packages-pat>" | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+---
+
+## 4. GitHub Environment & Branch Protection Setup (§5.8, §5.12)
+
+1. In GitHub → **Settings → Environments → New environment**: create **`production`**:
+   - Add yourself as **Required reviewer** (D6 human approval gate).
+   - Add **Environment secrets**:
+     - `DEPLOY_HOST`: VM public IP or hostname
+     - `DEPLOY_USER`: `ops`
+     - `DEPLOY_SSH_KEY`: contents of `id_deploy_llt`
+     - `DEPLOY_KNOWN_HOSTS`: output of `ssh-keyscan -H <vm-host>`
+   - Add **Environment variable** (optional): `DEPLOY_PATH=/opt/live-location-tracker`.
+
+2. In GitHub → **Settings → Branches → Branch protection rules** for `main`, require these status checks before merge:
+   - `Lint, Typecheck, Build, Audit & Unit Tests`
+   - `Secret scan (gitleaks)`
+   - `Integration tests (Testcontainers)`
+   - `Full-stack tests (confluent)`
+   - `Full-stack tests (kafkajs)`
+   - `End-to-end tests (Playwright, real stack)`
+   - `Infrastructure smoke test (Docker Compose)`
+   - `Build, scan & publish image (gateway)`
+   - `Build, scan & publish image (history-writer)`
+   - `Build, scan & publish image (presence-projector)`
+   - `Build, scan & publish image (simulator)`
+   - `Build, scan & publish image (caddy)`
+   - `Build, scan & publish image (keycloak)`
+   - `CodeQL (JavaScript / TypeScript)`
+
+---
+
+## 5. First Deploy & Keycloak Bootstrap Admin Cleanup (§5.5)
+
+Trigger **Actions → Deploy to Production → Run workflow** with the 40-char commit SHA from `main` (or run manually on the VM: `bash infra/deploy/deploy.sh <sha>`).
+
+After first boot:
+1. Open an SSH tunnel to Keycloak (since `/admin` is blocked at Caddy):
+   ```bash
+   ssh -L 18080:127.0.0.1:8080 ops@<vm-host>
+   ```
+   (On the VM, bind a temporary local port forward if Keycloak is only on `llt_internal`: see `docs/RUNBOOK.md`.)
+2. Log in with `KC_BOOTSTRAP_ADMIN_USERNAME`, create a permanent admin user in the `master` realm with a strong password, verify login as the new admin, and **delete or disable the bootstrap admin account**.
+
+---
+
+## 6. Automated Nightly Backups & Restore Verification (§5.8)
+
+Add a nightly cron job for `ops` (`crontab -e`):
+```cron
+15 2 * * * cd /opt/live-location-tracker && bash infra/deploy/backup-postgres.sh >> /var/log/llt-backup.log 2>&1
+```
+- Backups are written outside Docker volumes to `/var/backups/live-location-tracker/YYYY-MM-DD_HHMMSSZ/` with `SHA256SUMS` and 14-day retention.
+- Optional off-host sync (recommended): `rsync -az /var/backups/live-location-tracker/ <offsite-host>:llt-backups/` or `rclone sync`.
+- **Redis and Kafka are rebuildable** (live sessions/presence recover from client reconnects; history is authoritative in TimescaleDB) and do not need disk snapshots.
+- **Test one restore** using `bash infra/deploy/restore-postgres.sh <backup-dir> --confirm` and record the verified row counts in `docs/STATUS.md`.
+
+---
+
+## 7. External Verification & Uptime Monitoring (§5.4, §5.8)
+
+1. **SSL Labs:** Test `app.<domain>` and `auth.<domain>` at `https://www.ssllabs.com/ssltest/` → target **Grade A or better**.
+2. **Security Headers:** Test `https://app.<domain>` at Mozilla Observatory or `https://securityheaders.com/` → target **Grade A or better** (with CSP enforced, not Report-Only).
+3. **Keycloak themed login audit:** Open `https://auth.<domain>` via the app's Sign-in button, verify self-hosted fonts load, zero external requests, zero CSP errors, and axe 0 serious/critical issues on desktop + 390 px.
+4. **External uptime monitor** (e.g. UptimeRobot / Better Stack / Healthchecks free tier):
+   - Check 1: `GET https://app.<domain>/readyz` expecting HTTP `200` every 5 min.
+   - Check 2: `GET https://auth.<domain>/realms/tracker/.well-known/openid-configuration` expecting HTTP `200` every 5 min.
+   - Route downtime alerts to the owner's email/webhook.
+
+---
+
+## 8. Real Phone Test Checklist (Owner Action, §5.10)
+
+Test on both **iOS Safari** and **Android Chrome** against `https://app.<domain>` and record findings in `docs/STATUS.md`:
+
+- [ ] Open `https://app.<domain>` → signed-out login hero loads cleanly with dark canvas and zero layout overflow.
+- [ ] Tap **Sign in** → lands on themed `signal` Keycloak page on `https://auth.<domain>`, fonts load, zero console/CSP errors.
+- [ ] Sign in as `alice` → redirects back to `https://app.<domain>`; confirm map tiles (`server.arcgisonline.com`) load cleanly with attribution visible and zero CSP blocks.
+- [ ] Tap **Start sharing** and grant OS location permission → marker appears, Kafka echo confirmation updates (`Live`).
+- [ ] Walk / move ~20 m → marker updates smoothly and peer browser sees movement in real time.
+- [ ] Switch to another app / lock screen (**background the tab for 60 s**), then return to the browser tab:
+  - Expected mobile browser behavior (Known Limit #20): iOS Safari and most mobile browsers suspend background tabs completely (stopping both JS and Web Workers), so the app catches up on foreground return and shows the honest recovery notice when the gap exceeded 25 s.
+  - Note if rapid movement while hidden triggers a plausibility rejection (Known Limit #25). **Document findings; do not alter Phase 4 scope.**
+- [ ] Open **History** and scrub playback bar on phone bottom sheet (verify `>= 44 px` touch targets).
+- [ ] Tap **Sign out** → redirects through Keycloak logout and lands back on the signed-out screen on `https://app.<domain>`.
