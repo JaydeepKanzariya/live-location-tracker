@@ -17,7 +17,7 @@ source "${ENV_FILE}"
 set +a
 
 BACKUP_ROOT="${BACKUP_DIR:-/var/backups/live-location-tracker}"
-RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
+RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
 STAMP="$(date -u +%Y-%m-%d_%H%M%SZ)"
 DEST="${BACKUP_ROOT}/${STAMP}"
 

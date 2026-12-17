@@ -167,7 +167,7 @@ Add a nightly cron job for `llt` (`crontab -e`):
 ```cron
 15 2 * * * cd /opt/live-location-tracker && bash infra/deploy/backup-postgres.sh >> /var/log/llt-backup.log 2>&1
 ```
-- Backups are written outside Docker volumes to `/var/backups/live-location-tracker/YYYY-MM-DD_HHMMSSZ/` with `SHA256SUMS` and 14-day retention.
+- Backups are written outside Docker volumes to `/var/backups/live-location-tracker/YYYY-MM-DD_HHMMSSZ/` with `SHA256SUMS` and 7-day retention (`BACKUP_RETENTION_DAYS=7`).
 - Optional off-host sync (recommended): `rsync -az /var/backups/live-location-tracker/ <offsite-host>:llt-backups/` or `rclone sync`.
 - **Redis and Kafka are rebuildable** (live sessions/presence recover from client reconnects; history is authoritative in TimescaleDB) and do not need disk snapshots.
 - **Test one restore** using `bash infra/deploy/restore-postgres.sh <backup-dir> --confirm` and record the verified row counts in `docs/STATUS.md`.
