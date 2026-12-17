@@ -2,10 +2,10 @@
 
 # Base image choices (§5.2):
 # - Builder: node:22-bookworm-slim (glibc + npm; @confluentinc/kafka-javascript native addon needs glibc).
-# - Runtime: gcr.io/distroless/nodejs22-debian12:nonroot (verified librdkafka 2.16.0 loads cleanly;
-#   runs as uid 65532 nonroot with zero shell/package-manager CVE surface).
+# - Runtime: gcr.io/distroless/nodejs22-debian13:nonroot (verified librdkafka 2.16.0 loads cleanly;
+#   runs as uid 65532 nonroot with zero shell/package-manager CVE surface and patched OpenSSL).
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS pruner
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS pruner
 WORKDIR /app
 RUN npm install -g turbo@2.11.13
 COPY package.json package-lock.json turbo.json tsconfig.base.json ./
@@ -13,7 +13,7 @@ COPY apps ./apps
 COPY packages ./packages
 RUN turbo prune @llt/gateway --docker
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS builder
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
 WORKDIR /app
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
@@ -28,7 +28,7 @@ RUN ln -sfn ../../packages/tsconfig node_modules/@llt/tsconfig \
   && npm run build -w @llt/kafka \
   && npm run build -w @llt/gateway
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS prod-deps
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS prod-deps
 WORKDIR /app
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
@@ -39,7 +39,7 @@ RUN npm ci --omit=dev \
   && rm -rf node_modules/@mapbox/node-pre-gyp node_modules/@confluentinc/kafka-javascript/node_modules/tar node_modules/tar \
   && node -e "import('@confluentinc/kafka-javascript').then(() => console.log('kafka native ok'))"
 
-FROM gcr.io/distroless/nodejs22-debian12:nonroot@sha256:13593b7570658e8477de39e2f4a1dd25db2f836d68a0ba771251572d23bb4f8e AS runner
+FROM gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a195968208e02e7af9713e0941b395b71a0cc861f218991076a73a28533 AS runner
 ARG OCI_SOURCE=https://github.com/JaydeepKanzariya/live-location-tracker
 ARG OCI_REVISION=unknown
 LABEL org.opencontainers.image.source="${OCI_SOURCE}" \

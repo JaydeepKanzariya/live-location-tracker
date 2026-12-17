@@ -12,7 +12,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 ENV_FILE="${1:-${REPO_ROOT}/.env.production}"
 TEMPLATE_FILE="${SCRIPT_DIR}/tracker-realm.prod.template.json"
 OUTPUT_FILE="${2:-${SCRIPT_DIR}/tracker-realm.prod.json}"
-NODE_TOOL_IMAGE="node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
+NODE_TOOL_IMAGE="node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
   echo "ERROR: env file not found: ${ENV_FILE}" >&2

@@ -17,7 +17,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 ENV_FILE="${ENV_FILE:-${REPO_ROOT}/.env.production}"
 COMPOSE_FILE="${REPO_ROOT}/infra/compose/docker-compose.prod.yml"
 STATE_DIR="${DEPLOY_STATE_DIR:-/var/lib/live-location-tracker}"
-NODE_TOOL_IMAGE="node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb"
+NODE_TOOL_IMAGE="node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070"
 
 TARGET_SHA="${1:-}"
 NO_ROLLBACK="${2:-}"
