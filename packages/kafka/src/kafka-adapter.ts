@@ -75,20 +75,28 @@ function makeConfluentRebalanceCb(
   };
 }
 
-function attachKafkaJsRevokeListener(
-  consumer: ReturnType<PureKafkaJS['consumer']>,
+export function attachKafkaJsRevokeListener(
+  consumer: Pick<ReturnType<PureKafkaJS['consumer']>, 'events' | 'on'>,
   onPartitionsRevoked: SubscribeOptions['onPartitionsRevoked'],
 ): void {
   if (!onPartitionsRevoked) return;
   let assigned: TopicPartitionRef[] = [];
   consumer.on(consumer.events.GROUP_JOIN, (event) => {
     const next: TopicPartitionRef[] = [];
+    const nextKeys = new Set<string>();
     for (const [topic, partitions] of Object.entries(event.payload.memberAssignment)) {
       for (const partition of partitions) {
         next.push({ topic, partition });
+        nextKeys.add(`${topic}:${partition}`);
       }
     }
+    // S2: kafkajs may re-join directly after UNKNOWN_MEMBER_ID or a crash restart without
+    // emitting REBALANCING first; evict `previous minus next` before replacing `assigned`.
+    const lost = assigned.filter((tp) => !nextKeys.has(`${tp.topic}:${tp.partition}`));
     assigned = next;
+    if (lost.length > 0) {
+      void Promise.resolve(onPartitionsRevoked(lost)).catch(() => undefined);
+    }
   });
   consumer.on(consumer.events.REBALANCING, () => {
     if (assigned.length === 0) return;

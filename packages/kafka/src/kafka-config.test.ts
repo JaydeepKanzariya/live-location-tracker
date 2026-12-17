@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { attachKafkaJsRevokeListener } from './kafka-adapter.js';
 import {
   CONFLUENT_BATCH_RUN_OPTIONS,
   buildConfluentClientConfig,
@@ -89,5 +90,52 @@ describe('toPublishResult', () => {
     expect(() => toPublishResult(undefined, 'location-updates')).toThrow(/no partition\/offset/);
     expect(() => toPublishResult({ partition: 1 }, 't')).toThrow();
     expect(() => toPublishResult({ baseOffset: '1' }, 't')).toThrow();
+  });
+});
+
+describe('attachKafkaJsRevokeListener [S2]', () => {
+  it('evicts lost partitions (previous minus next) on direct GROUP_JOIN without REBALANCING', () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const fakeConsumer = {
+      events: {
+        GROUP_JOIN: 'consumer.group_join',
+        REBALANCING: 'consumer.rebalancing',
+      },
+      on: vi.fn((eventName: string, handler: (event: unknown) => void) => {
+        listeners.set(eventName, handler);
+        return () => undefined;
+      }),
+    };
+
+    const onPartitionsRevoked = vi.fn();
+    attachKafkaJsRevokeListener(fakeConsumer as never, onPartitionsRevoked);
+
+    const onGroupJoin = listeners.get('consumer.group_join')!;
+    const onRebalancing = listeners.get('consumer.rebalancing')!;
+
+    // Initial assignment: partitions 0, 1, 2
+    onGroupJoin({
+      payload: { memberAssignment: { 'location-updates': [0, 1, 2] } },
+    });
+    expect(onPartitionsRevoked).not.toHaveBeenCalled();
+
+    // Direct GROUP_JOIN (e.g. after UNKNOWN_MEMBER_ID) with no preceding REBALANCING:
+    // partition 1 stays, partitions 0 & 2 are lost, partition 3 is gained.
+    onGroupJoin({
+      payload: { memberAssignment: { 'location-updates': [1, 3] } },
+    });
+    expect(onPartitionsRevoked).toHaveBeenCalledTimes(1);
+    expect(onPartitionsRevoked).toHaveBeenCalledWith([
+      { topic: 'location-updates', partition: 0 },
+      { topic: 'location-updates', partition: 2 },
+    ]);
+
+    // Subsequent normal REBALANCING revokes current assignment (1, 3) only.
+    onRebalancing({});
+    expect(onPartitionsRevoked).toHaveBeenCalledTimes(2);
+    expect(onPartitionsRevoked).toHaveBeenLastCalledWith([
+      { topic: 'location-updates', partition: 1 },
+      { topic: 'location-updates', partition: 3 },
+    ]);
   });
 });
