@@ -130,19 +130,19 @@ echo "<ghcr-read-packages-pat>" | docker login ghcr.io -u <github-user> --passwo
    - Add **Environment variable** (optional): `DEPLOY_PATH=/opt/live-location-tracker`.
 
 2. In GitHub → **Settings → Branches → Branch protection rules** for `main`, require these status checks before merge:
-   - `Lint, Typecheck, Build, Audit & Unit Tests`
+   - `Lint, Typecheck, Build & Unit Tests`
    - `Secret scan (gitleaks)`
-   - `Integration tests (Testcontainers)`
+   - `Gateway integration tests (Testcontainers + Compose)`
    - `Full-stack tests (confluent)`
    - `Full-stack tests (kafkajs)`
    - `End-to-end tests (Playwright, real stack)`
    - `Infrastructure smoke test (Docker Compose)`
-   - `Build, scan & publish image (gateway)`
-   - `Build, scan & publish image (history-writer)`
-   - `Build, scan & publish image (presence-projector)`
-   - `Build, scan & publish image (simulator)`
-   - `Build, scan & publish image (caddy)`
-   - `Build, scan & publish image (keycloak)`
+   - `Build & scan image (gateway)`
+   - `Build & scan image (history-writer)`
+   - `Build & scan image (presence-projector)`
+   - `Build & scan image (simulator)`
+   - `Build & scan image (caddy)`
+   - `Build & scan image (keycloak)`
    - `CodeQL (JavaScript / TypeScript)`
 
 ---

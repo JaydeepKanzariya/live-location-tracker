@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   verify:
-    name: Lint, Typecheck, Build, Audit & Unit Tests
+    name: Lint, Typecheck, Build & Unit Tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -73,7 +73,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   gateway-integration:
-    name: Integration tests (Testcontainers)
+    name: Gateway integration tests (Testcontainers + Compose)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -252,14 +252,12 @@ jobs:
         if: always()
         run: docker compose -f infra/compose/docker-compose.yml down -v
 
-  images:
-    name: Build, scan & publish image (${{ matrix.service }})
+  image-scan:
+    name: Build & scan image (${{ matrix.service }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
-      id-token: write
       security-events: write
     strategy:
       fail-fast: false
@@ -330,8 +328,54 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
 
+  image-publish:
+    # Only publishes and cosign-signs on `main` AFTER every test and scan job passes (B3, S6).
+    name: Publish & sign image (${{ matrix.service }})
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs:
+      - verify
+      - secrets-scan
+      - gateway-integration
+      - stack-tests
+      - web-e2e
+      - infra-smoke
+      - image-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: gateway
+            dockerfile: apps/gateway/Dockerfile
+          - service: history-writer
+            dockerfile: apps/history-writer/Dockerfile
+          - service: presence-projector
+            dockerfile: apps/presence-projector/Dockerfile
+          - service: simulator
+            dockerfile: apps/simulator/Dockerfile
+          - service: caddy
+            dockerfile: infra/caddy/Dockerfile
+          - service: keycloak
+            dockerfile: infra/keycloak/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compute lowercase GHCR image name
+        id: meta
+        run: |
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER_LOWER}/live-location-tracker-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Login to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -340,7 +384,6 @@ jobs:
 
       - name: Push image with SBOM & provenance attestations to GHCR
         id: push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -355,11 +398,9 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
 
       - name: Install cosign
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign pushed image digest with cosign (keyless OIDC)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           IMAGE_DIGEST_REF: ${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}
         run: cosign sign --yes "${IMAGE_DIGEST_REF}"
