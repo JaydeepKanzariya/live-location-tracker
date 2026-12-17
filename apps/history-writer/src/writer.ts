@@ -291,7 +291,7 @@ export class HistoryWriter {
         } catch (err) {
           batchSpan.setStatus({
             code: SpanStatusCode.ERROR,
-            message: err instanceof Error ? err.message : String(err),
+            message: 'batch_error',
           });
           throw err;
         } finally {
@@ -705,7 +705,7 @@ export class HistoryWriter {
         } catch (err) {
           span.setStatus({
             code: SpanStatusCode.ERROR,
-            message: err instanceof Error ? err.message : String(err),
+            message: 'db_insert_error',
           });
           throw err;
         } finally {

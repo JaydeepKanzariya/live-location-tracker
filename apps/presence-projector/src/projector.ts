@@ -147,7 +147,7 @@ export class PresenceProjector {
         } catch (err) {
           batchSpan.setStatus({
             code: SpanStatusCode.ERROR,
-            message: err instanceof Error ? err.message : String(err),
+            message: 'batch_error',
           });
           throw err;
         } finally {
@@ -284,7 +284,7 @@ export class PresenceProjector {
         } catch (err) {
           span.setStatus({
             code: SpanStatusCode.ERROR,
-            message: err instanceof Error ? err.message : String(err),
+            message: 'redis_geoadd_error',
           });
           throw err;
         } finally {

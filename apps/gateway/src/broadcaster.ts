@@ -228,9 +228,11 @@ export class Broadcaster {
             this.pendingLinks.push({ context: span.spanContext() });
           }
         } catch (err) {
+          // S4: never put raw err.message on OTel spans (Node 24 JSON.parse quotes payload bytes
+          // such as lat/lng/userId); emit a fixed low-cardinality status code instead.
           span.setStatus({
             code: SpanStatusCode.ERROR,
-            message: err instanceof Error ? err.message : String(err),
+            message: err instanceof SyntaxError ? 'parse_error' : 'schema_invalid',
           });
           metrics?.eventsInvalidTotal.inc({ reason: 'broadcaster_parse' });
           // A bad record must not stop the consumer. Park it in the DLQ and carry on.

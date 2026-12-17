@@ -113,4 +113,51 @@ describe('Gateway OpenTelemetry spans & Prometheus metrics (§5.6)', () => {
       await capture.restore();
     }
   });
+
+  it('[S4] uses fixed safe span status messages when JSON parsing or schema validation fails', async () => {
+    const capture = installInMemorySpanCapture();
+    try {
+      const bus = new InMemoryEventBus(1);
+      await bus.connect();
+      const logger = createLogger({ service: 'gateway-1', level: 'silent' });
+      const broadcaster = new Broadcaster({
+        bus,
+        io: { to: () => ({ emit: vi.fn() }) as never },
+        topic: TOPIC_NAMES.LOCATION_UPDATES,
+        groupId: 'broadcaster-gateway-1',
+        flushIntervalMs: 60_000,
+        staleAfterMs: 30_000,
+        logger,
+      });
+      await broadcaster.start();
+
+      // Malformed JSON containing sensitive coordinates and userId (Node 24 quotes input in SyntaxError)
+      await bus.publish({
+        topic: TOPIC_NAMES.LOCATION_UPDATES,
+        key: 'user-secret-sub-42',
+        value: '{"userId":"user-secret-sub-42","lat":23.022512,"lng":72.571434,broken',
+      });
+      // Valid JSON that fails Zod schema validation
+      await bus.publish({
+        topic: TOPIC_NAMES.LOCATION_UPDATES,
+        key: 'user-secret-sub-42',
+        value: JSON.stringify({ userId: 'user-secret-sub-42', lat: 23.022512, lng: 72.571434 }),
+      });
+
+      const consumeSpans = capture.getSpans().filter((s) => s.name === 'kafka.consume');
+      expect(consumeSpans).toHaveLength(2);
+      expect(consumeSpans[0]!.status.message).toBe('parse_error');
+      expect(consumeSpans[1]!.status.message).toBe('schema_invalid');
+      for (const span of consumeSpans) {
+        const statusMsg = span.status.message ?? '';
+        expect(statusMsg).not.toContain('23.022512');
+        expect(statusMsg).not.toContain('72.571434');
+        expect(statusMsg).not.toContain('user-secret-sub-42');
+      }
+
+      await broadcaster.stop();
+    } finally {
+      await capture.restore();
+    }
+  });
 });

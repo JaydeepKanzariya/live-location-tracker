@@ -251,7 +251,7 @@ export function createLocationPipeline(deps: LocationPipelineDeps) {
                 } catch (err) {
                   produceSpan.setStatus({
                     code: SpanStatusCode.ERROR,
-                    message: err instanceof Error ? err.message : String(err),
+                    message: 'kafka_produce_error',
                   });
                   throw err;
                 } finally {
