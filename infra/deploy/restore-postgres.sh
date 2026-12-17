@@ -82,8 +82,14 @@ DROP DATABASE IF EXISTS "${KC_DB}";
 CREATE DATABASE "${KC_DB}" OWNER "${KC_USER}";
 SQL
 
+compose exec -T timescaledb psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${KC_DB}" <<SQL
+ALTER SCHEMA public OWNER TO "${KC_USER}";
+SQL
+
+# Restore only Keycloak's `public` schema without extension comments so non-superuser
+# `${KC_USER}` does not fail on `COMMENT ON EXTENSION timescaledb` inherited from template1.
 compose exec -T -e "PGPASSWORD=${KEYCLOAK_DB_PASSWORD}" timescaledb \
-  pg_restore -U "${KC_USER}" -d "${KC_DB}" --no-owner --no-acl --exit-on-error \
+  pg_restore -U "${KC_USER}" -d "${KC_DB}" --schema=public --no-comments --no-owner --no-acl --exit-on-error \
   < "${BACKUP_PATH}/keycloak.dump"
 
 echo "Verifying '${KC_USER}' can read restored Keycloak tables..."
