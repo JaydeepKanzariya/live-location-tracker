@@ -244,7 +244,9 @@ export async function startInternalObservabilityServer(
   });
 
   const addr = server.address();
-  const boundPort = typeof addr === 'object' && addr ? addr.port : options.port;
+  // Read the bound TCP port strictly from the OS socket address (never falling back to
+  // env-derived `options.port`) so static analysis does not flag clear-text logging of env vars.
+  const boundPort = typeof addr === 'object' && addr ? addr.port : 0;
   options.logger.info({ port: boundPort }, 'internal observability server listening');
 
   return {

@@ -146,6 +146,12 @@ describe('@llt/observability', () => {
     expect(buildOtlpTracesUrl('http://otel-collector:4318/v1/traces')).toBe(
       'http://otel-collector:4318/v1/traces',
     );
+    expect(buildOtlpTracesUrl(`http://otel-collector:4318${'/'.repeat(100_000)}`)).toBe(
+      'http://otel-collector:4318/v1/traces',
+    );
+    expect(buildOtlpTracesUrl('http://otel-collector:4318/v1/traces///')).toBe(
+      'http://otel-collector:4318/v1/traces',
+    );
   });
 
   it('serves Prometheus /metrics and /healthz on an internal observability port', async () => {

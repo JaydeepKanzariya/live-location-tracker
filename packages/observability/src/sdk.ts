@@ -20,9 +20,14 @@ function isTruthy(value: string | undefined): boolean {
 }
 
 export function buildOtlpTracesUrl(endpoint: string): string {
-  const trimmed = endpoint.trim().replace(/\/+$/, '');
-  if (trimmed.endsWith('/v1/traces')) return trimmed;
-  return `${trimmed}/v1/traces`;
+  const trimmed = endpoint.trim();
+  let end = trimmed.length;
+  while (end > 0 && trimmed.charCodeAt(end - 1) === 47 /* '/' */) {
+    end -= 1;
+  }
+  const base = end === trimmed.length ? trimmed : trimmed.slice(0, end);
+  if (base.endsWith('/v1/traces')) return base;
+  return `${base}/v1/traces`;
 }
 
 export function buildSampler(env: Record<string, string | undefined>): Sampler {
