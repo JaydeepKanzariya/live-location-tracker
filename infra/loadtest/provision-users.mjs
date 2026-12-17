@@ -1,19 +1,14 @@
 #!/usr/bin/env node
 /**
- * Provisions N real load-test users via the Keycloak Admin API and mints real `__Host-sid`
- * session cookies through the real OIDC Authorization Code + PKCE login flow (no auth bypass,
- * no test-only backdoor, §5.9).
+ * Provisions N real load-test users (`loadtest-0001`..`loadtest-NNNN`) plus 2 dedicated
+ * probe users (`loadtest-probe-sender`, `loadtest-probe-receiver`) via the Keycloak Admin API
+ * and mints real `__Host-sid` session cookies through the real OIDC Authorization Code + PKCE
+ * login flow (no auth bypass, no test-only backdoor, §5.9).
  *
- * Writes gitignored `sessions.json` (mode 0600) read by Artillery scenarios.
- *
- * Required env vars:
- *   APP_BASE_URL           e.g. https://app.example.com
- *   KEYCLOAK_ADMIN_URL     e.g. http://127.0.0.1:18080 (via SSH tunnel to keycloak:8080)
- *   KEYCLOAK_ADMIN_USER    permanent Keycloak admin username
- *   KEYCLOAK_ADMIN_PASS    permanent Keycloak admin password
- *   LOADTEST_USER_COUNT    default 1000
- *   LOADTEST_USER_PASS     strong password satisfying Keycloak prod password policy
- *   LOADTEST_PACE_MS       delay between login flows (default 150 ms)
+ * Writes gitignored files (mode 0600):
+ *   - `sessions.csv`        — consumed by Artillery `config.payload` before Socket.IO connect
+ *   - `probe-sessions.json` — consumed exclusively by `e2e-probe.mjs` (never overlaps Artillery)
+ *   - `sessions.json`       — full list used by `cleanup-users.mjs` to erase history & log out
  */
 
 import fs from 'node:fs';
@@ -29,7 +24,10 @@ const USER_COUNT = Number(process.env['LOADTEST_USER_COUNT'] ?? 1000);
 const USER_PASS = requiredEnv('LOADTEST_USER_PASS');
 const PACE_MS = Number(process.env['LOADTEST_PACE_MS'] ?? 150);
 const REALM = process.env['KEYCLOAK_REALM'] ?? 'tracker';
-const OUTPUT_PATH = path.join(__dirname, 'sessions.json');
+
+const CSV_PATH = path.join(__dirname, 'sessions.csv');
+const PROBE_PATH = path.join(__dirname, 'probe-sessions.json');
+const ALL_SESSIONS_PATH = path.join(__dirname, 'sessions.json');
 
 function requiredEnv(name) {
   const val = process.env[name]?.trim();
@@ -41,6 +39,11 @@ function requiredEnv(name) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function csvEscape(value) {
+  const str = String(value);
+  return /[",\n\r]/.test(str) ? `"${str.replaceAll('"', '""')}"` : str;
+}
 
 class CookieJar {
   constructor() {
@@ -163,28 +166,58 @@ async function mintRealSessionCookie(username) {
 }
 
 async function main() {
-  console.log(`Provisioning ${USER_COUNT} load-test users and minting real OIDC sessions...`);
+  console.log(
+    `Provisioning ${USER_COUNT} Artillery users + 2 dedicated probe users via real OIDC login...`,
+  );
   let adminToken = await getAdminToken();
   let tokenIssuedAt = Date.now();
-  const sessions = [];
 
-  for (let i = 1; i <= USER_COUNT; i += 1) {
+  const refreshAdminIfNeeded = async () => {
     if (Date.now() - tokenIssuedAt > 45_000) {
       adminToken = await getAdminToken();
       tokenIssuedAt = Date.now();
     }
+  };
+
+  // Dedicated probe users (never reused by Artillery VUs, B5).
+  const probeSessions = [];
+  for (const probeUsername of ['loadtest-probe-sender', 'loadtest-probe-receiver']) {
+    await refreshAdminIfNeeded();
+    await ensureUser(adminToken, probeUsername);
+    const cookie = await mintRealSessionCookie(probeUsername);
+    probeSessions.push({ username: probeUsername, cookie });
+    if (PACE_MS > 0) await sleep(PACE_MS);
+  }
+
+  // Artillery virtual users.
+  const vuSessions = [];
+  for (let i = 1; i <= USER_COUNT; i += 1) {
+    await refreshAdminIfNeeded();
     const username = `loadtest-${String(i).padStart(4, '0')}`;
     await ensureUser(adminToken, username);
     const cookie = await mintRealSessionCookie(username);
-    sessions.push({ username, cookie, isSharer: i % 10 === 1 });
+    vuSessions.push({ username, cookie });
     if (i % 50 === 0 || i === USER_COUNT) {
-      console.log(`  minted ${i}/${USER_COUNT} sessions`);
+      console.log(`  minted ${i}/${USER_COUNT} Artillery sessions`);
     }
     if (PACE_MS > 0) await sleep(PACE_MS);
   }
 
-  fs.writeFileSync(OUTPUT_PATH, JSON.stringify(sessions, null, 2) + '\n', { mode: 0o600 });
-  console.log(`Saved ${sessions.length} real sessions to ${OUTPUT_PATH} (mode 600).`);
+  const csvLines = [
+    'username,cookie',
+    ...vuSessions.map((s) => `${csvEscape(s.username)},${csvEscape(s.cookie)}`),
+  ];
+  fs.writeFileSync(CSV_PATH, csvLines.join('\n') + '\n', { mode: 0o600 });
+  fs.writeFileSync(PROBE_PATH, JSON.stringify(probeSessions, null, 2) + '\n', { mode: 0o600 });
+  fs.writeFileSync(
+    ALL_SESSIONS_PATH,
+    JSON.stringify([...probeSessions, ...vuSessions], null, 2) + '\n',
+    { mode: 0o600 },
+  );
+
+  console.log(
+    `Saved ${vuSessions.length} Artillery sessions to ${CSV_PATH} and 2 dedicated probe sessions to ${PROBE_PATH} (mode 600).`,
+  );
 }
 
 main().catch((err) => {

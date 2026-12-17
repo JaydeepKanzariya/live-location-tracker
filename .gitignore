@@ -6,6 +6,8 @@ node_modules/
 infra/keycloak/tracker-realm.prod.json
 infra/observability/tls-targets.yml
 infra/loadtest/sessions.json
+infra/loadtest/sessions.csv
+infra/loadtest/probe-sessions.json
 infra/loadtest/.env*
 data/
 dist/

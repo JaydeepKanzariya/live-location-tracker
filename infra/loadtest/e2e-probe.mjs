@@ -5,9 +5,9 @@
  * Runs on the load generator alongside Artillery so sender and receiver share the exact same
  * monotonic clock (`performance.now()`), avoiding host-to-host clock skew.
  *
- * Reads the first two real sessions from `sessions.json`, connects Sender and Receiver over
- * WebSocket, emits `location:update` every 3 s for `PROBE_DURATION_SEC` (default 600 s),
- * and prints p50 / p95 / p99 e2e latency plus ack result counts.
+ * Reads the 2 dedicated probe sessions from `probe-sessions.json` (never shared with Artillery
+ * VUs, B5), verifies both receive `session:ready`, emits `location:update` every 3 s for
+ * `PROBE_DURATION_SEC` (default 660 s), and prints p50 / p95 / p99 e2e latency plus ack counts.
  */
 
 import crypto from 'node:crypto';
@@ -18,22 +18,22 @@ import { io } from 'socket.io-client';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_BASE_URL = (process.env['APP_BASE_URL'] ?? '').replace(/\/+$/, '');
-const DURATION_SEC = Number(process.env['PROBE_DURATION_SEC'] ?? 600);
+const DURATION_SEC = Number(process.env['PROBE_DURATION_SEC'] ?? 660);
 const INTERVAL_MS = Number(process.env['PROBE_INTERVAL_MS'] ?? 3_000);
-const SESSIONS_PATH = path.join(__dirname, 'sessions.json');
+const PROBE_SESSIONS_PATH = path.join(__dirname, 'probe-sessions.json');
 
 if (!APP_BASE_URL) {
   console.error('ERROR: APP_BASE_URL is required (e.g. https://app.example.com)');
   process.exit(1);
 }
-if (!fs.existsSync(SESSIONS_PATH)) {
-  console.error(`ERROR: ${SESSIONS_PATH} not found; run \`npm run provision\` first`);
+if (!fs.existsSync(PROBE_SESSIONS_PATH)) {
+  console.error(`ERROR: ${PROBE_SESSIONS_PATH} not found; run \`npm run provision\` first`);
   process.exit(1);
 }
 
-const sessions = JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'));
-if (sessions.length < 2) {
-  console.error('ERROR: need at least 2 sessions in sessions.json');
+const probeSessions = JSON.parse(fs.readFileSync(PROBE_SESSIONS_PATH, 'utf8'));
+if (probeSessions.length < 2) {
+  console.error('ERROR: need 2 dedicated probe sessions in probe-sessions.json');
   process.exit(1);
 }
 
@@ -43,7 +43,7 @@ function percentile(sorted, p) {
   return sorted[idx];
 }
 
-function connectClient(session) {
+function connectAuthenticatedClient(session) {
   return new Promise((resolve, reject) => {
     const socket = io(APP_BASE_URL, {
       transports: ['websocket'],
@@ -54,10 +54,10 @@ function connectClient(session) {
       reconnection: true,
     });
     const timer = setTimeout(
-      () => reject(new Error(`connect timeout for ${session.username}`)),
+      () => reject(new Error(`session:ready timeout for ${session.username}`)),
       15_000,
     );
-    socket.once('connect', () => {
+    socket.once('session:ready', () => {
       clearTimeout(timer);
       resolve(socket);
     });
@@ -69,10 +69,10 @@ function connectClient(session) {
 }
 
 async function main() {
-  const [senderSession, receiverSession] = sessions;
+  const [senderSession, receiverSession] = probeSessions;
   const [sender, receiver] = await Promise.all([
-    connectClient(senderSession),
-    connectClient(receiverSession),
+    connectAuthenticatedClient(senderSession),
+    connectAuthenticatedClient(receiverSession),
   ]);
 
   const sentAtByEventId = new Map();
@@ -100,7 +100,7 @@ async function main() {
   const endTime = Date.now() + DURATION_SEC * 1_000;
 
   console.log(
-    `Running same-machine e2e latency probe for ${DURATION_SEC}s against ${APP_BASE_URL}...`,
+    `Running same-machine e2e latency probe (${senderSession.username} -> ${receiverSession.username}) for ${DURATION_SEC}s against ${APP_BASE_URL}...`,
   );
   while (Date.now() < endTime) {
     lat += 0.00003;
