@@ -8,7 +8,11 @@
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 - **Phase 3.1 (Login page polish): DONE 2026-12-08.** Merged to `main` via PR #6 (merge commit `4365eae`); CI green on `main`.
 - **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): DONE 2026-12-09.** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (Parts A + B) merged via PR #12 (merge commit `d483a0c`); PR 2 (Part C history playback scrubber + Part D 8 approved HUD/live-map polish items) merged via PR #13 (merge commit `f75b2d7`). CI green on `main` after both merges. e2e is now 8 tests, 24/24 at `--repeat-each=3`; initial JS 162.87 KB gzip.
-- **Phase 4 (Production-grade): IN PROGRESS (local/CI/container/observability/multi-replica code & verification DONE 2026-12-17; awaiting owner VM/DNS/secrets for live deploy, alert drill, 1k load test, and real phone test).** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24.
+- **Phase 4 (Production-grade): IN PROGRESS.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24.
+  - Code and local verification done 2026-12-17.
+  - Reviewed 2026-12-17 (`docs/PHASE-4-REVIEW.md`). The builder fixed B1–B6 and S1–S12 (`3e3fb8e..d4193f6`), and the re-review **approved merge and the first live deploy**.
+  - Owner infrastructure ready 2026-12-17: GCP VM (Ubuntu 24.04, static IP), domain `livetrack.dev` with `app.`/`auth.`/`grafana.` A records, GitHub `production` environment + 4 `SSH_*` secrets, ntfy alert topic, ArcGIS API key.
+  - Next: open the PR, update the `main` ruleset with the new check names, merge, set up the VM per `docs/DEPLOY.md`, run the `deploy` workflow, then do the live evidence items below.
 - Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
 
 ---
@@ -40,7 +44,7 @@
 3. **Container images, Caddy & production Keycloak (`§5.2`, `§5.4`, `§5.5`):**
    - `.dockerignore` excluding prototype, `.env*`, docs, and tests.
    - Turbo-pruned multi-stage Dockerfiles (`apps/gateway/Dockerfile`, `apps/history-writer/Dockerfile`, `apps/presence-projector/Dockerfile`, `apps/simulator/Dockerfile`) targeting digest-pinned `gcr.io/distroless/nodejs22-debian12:nonroot` (librdkafka `2.16.0` loads cleanly; install-time-only `@mapbox/node-pre-gyp`/`tar` stripped before runtime stage), `ENTRYPOINT ["/nodejs/bin/node", ...]` so `SIGTERM` hits PID 1 directly, OCI labels.
-   - `infra/caddy/Dockerfile` + `infra/caddy/Caddyfile`: builds `@llt/web` static assets (`sourcemap: false`), serves SPA with immutable hashed asset caching and `no-cache` HTML, proxies `/auth/*`, `/api/*`, `/socket.io/*` to `gateway-1` + `gateway-2` with `lb_policy cookie llt_gw_affinity` + active `/readyz` checks, blocks `/metrics` (`404`) and Keycloak `/admin` (`403`), enforces security headers + configurable CSP (`worker-src 'self'`, `server.arcgisonline.com`, `wss://{$APP_DOMAIN}`).
+   - `infra/caddy/Dockerfile` + `infra/caddy/Caddyfile`: builds `@llt/web` static assets (`sourcemap: false`), serves SPA with immutable hashed asset caching and `no-cache` HTML, proxies `/auth/*`, `/api/*`, `/socket.io/*` to `gateway-1` + `gateway-2` with `lb_policy cookie llt_gw_affinity` + active `/readyz` checks, blocks `/metrics` (`404`) and Keycloak `/admin` (`403`), enforces security headers + configurable CSP (`worker-src 'self'`, `static-map-tiles-api.arcgis.com` + legacy `server.arcgisonline.com`, `wss://{$APP_DOMAIN}`), and blocks Keycloak `/realms/master` (`403`).
    - `infra/keycloak/Dockerfile` + `tracker-realm.prod.template.json` + `render-prod-realm.sh`: bakes `infra/keycloak/themes/signal` **before** `kc.sh build` (`start --optimized`, theme caching on, Postgres DB, `loginTheme: signal`, single-locale `en`, `registrationAllowed: false`, brute-force protection, 12-char password policy, HTTPS-only redirect URIs).
 4. **Standalone production Compose & observability stack (`§5.3`, `§5.7`):**
    - `infra/compose/docker-compose.prod.yml` (standalone; **only Caddy publishes 80/443**; memory limits totaling ~12.2 GB, log rotation, healthchecks, `no-new-privileges`, `cap_drop: [ALL]`, `read_only` + `tmpfs` where supported; Redis password + AOF; dedicated Keycloak Postgres DB via `infra/postgres/init-keycloak-db.sh`; Kafka `auto.create.topics.enable=false`, 6 partitions, 72 h retention, 24 h offset retention).
@@ -99,7 +103,7 @@
 - `npm run test:e2e`: **8/8** passed (`7.2 m`, `retries: 0`).
 - `gitleaks detect --source /repo --no-banner`: **0 leaks found**.
 
-### Not yet done (awaiting owner VM, domain/DNS, GitHub `production` environment & alert contact point)
+### Not yet done (owner infrastructure ready 2026-12-17; needs merge + first live deploy)
 - Live VM deploy via GitHub Actions `deploy` workflow (`§5.8`), SSL Labs (`>= A`) & security-headers (`>= A`) grades, enforced CSP console check, and live Keycloak `signal` theme + `__Host-sid` browser verification (`§5.4`, `§5.5`).
 - Live screenshots in `docs/screenshots/phase-4/`: cross-service Tempo trace + Tempo-to-Loki log link, 3+ Grafana dashboards with live data, deliberate `history-writer` lag alert firing & resolving, and automatic rollback demonstration with a bad build (`§5.6`–`§5.8`).
 - Backup + tested restore on VM (`§5.8`) and external uptime check setup.
@@ -475,7 +479,7 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 ---
 
 ## Upcoming Phase Checklists
-- **Phase 4 (Production / Caddy), next:**
+- **Phase 4 (Production / Caddy): built 2026-12-17, see the Phase 4 section.** `TRUST_PROXY=1`, Caddy static serving + proxying, e2e in CI, the Esri terms check, the production realm/theme and the plan-scope items below are done. Still open: the real phone test (in "Not yet done").
   - **Required:** Set `TRUST_PROXY=1` (hop count) in the gateway environment behind Caddy so HTTP and Socket.IO rate limits key on the real client IP instead of Caddy's IP.
   - Have Caddy serve `apps/web/dist` and reverse-proxy `/auth`, `/api`, and `/socket.io` to the gateway (do not add static file serving to the gateway).
   - ~~Wire `npm run test:e2e` into CI~~ Done 2026-12-08 ahead of Phase 3.2 (`web-e2e` job). Known limit #21.

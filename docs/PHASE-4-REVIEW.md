@@ -2,6 +2,11 @@
 
 Reviewed branch `phase-4/production` (17 commits ahead of `main`, head `a0e9025`) on 2026-12-17.
 
+> **Re-review result (2026-12-17, head `d4193f6`): approved for merge and the first live deploy.**
+> The builder fixed B1–B6, S1–S12 and the minor items in commits `3e3fb8e..d4193f6`. The reviewer read the changed code for B1–B6 and S1 and re-ran format, lint, typecheck, the dependency audit and unit tests (12/12 tasks); all passed. Integration, stack, e2e and Docker results are from the builder's report and will be confirmed by PR CI.
+> Accepted, not blocking: the first deploy has no earlier version to roll back to, and a restore that fails partway leaves the services stopped until fixed by hand.
+> The original findings below are kept for the record.
+
 **Verdict: do not deploy yet.** The core of the phase is solid: Rule 1 holds, the multi-replica fixes (#6 to #11) are correct, the observability wiring and the supply-chain setup are close to complete. Six blockers would break the first live deploy, the CI merge, or the load-test evidence. Fix B1 to B6, then the S items, then deploy.
 
 What the reviewer re-ran and saw pass: `v1:format:check`, `v1:lint`, `v1:typecheck` (13/13), `v1:build` (9/9), `v1:test` (all workspaces, gateway 107/107), `node infra/ci/audit-prod-deps.mjs`, `npm test` (v0). Not re-run by the reviewer: integration, stack and e2e suites, and the Docker image builds (the Caddy image was not rebuilt after the ArcGIS change).

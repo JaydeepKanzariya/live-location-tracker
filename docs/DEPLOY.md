@@ -128,7 +128,7 @@ echo "<ghcr-read-packages-pat>" | docker login ghcr.io -u <github-user> --passwo
    - These are the only GitHub secrets the deploy needs. Domains live in `.env.production` on the VM, and the GHCR read token is used once in the `docker login` step above, never stored in GitHub.
    - Add **Environment variable** (optional): `DEPLOY_PATH=/opt/live-location-tracker`.
 
-2. In GitHub → **Settings → Branches → Branch protection rules** for `main`, require these status checks before merge:
+2. In GitHub → **Settings → Rules → Rulesets** (the ruleset protecting `main`), require these status checks before merge. Add them after the first PR CI run, so GitHub knows the names. Do not require the `Publish & sign image (...)` jobs: they only run on `main`, so a PR would wait for them forever.
    - `Lint, Typecheck, Build & Unit Tests`
    - `Secret scan (gitleaks)`
    - `Gateway integration tests (Testcontainers + Compose)`
