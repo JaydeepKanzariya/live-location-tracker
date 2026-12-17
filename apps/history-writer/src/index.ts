@@ -26,6 +26,13 @@ const config = loadConfig(HistoryWriterEnvSchema);
 const logger = createLogger({ service: 'history-writer', level: config.LOG_LEVEL });
 const metrics = createHistoryWriterMetrics('history-writer');
 
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error(
+    { err: reason instanceof Error ? reason.message : String(reason) },
+    'unhandled promise rejection in history-writer',
+  );
+});
+
 const pool = new pg.Pool(buildHistoryWriterPoolConfig(config));
 pool.on('error', (err) => logger.error({ err: err.message }, 'postgres pool error'));
 

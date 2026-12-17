@@ -75,6 +75,30 @@ export function cookieNamesFor(config: GatewayEnv): { names: CookieNames; secure
     : { secure, names: { session: 'sid', loginState: 'oidc-state' } };
 }
 
+/**
+ * Wraps the Socket.IO Redis adapter's `pubClient` so a transient Redis blip during
+ * `pubClient.publish(...)` (which `@socket.io/redis-adapter` calls without `.catch()`)
+ * logs a warning and resolves instead of triggering an `unhandledRejection` crash (S1).
+ */
+export function wrapAdapterPubClient(pubClient: Redis, logger: Logger): Redis {
+  return new Proxy(pubClient, {
+    get(target, prop, receiver) {
+      if (prop === 'publish') {
+        return (...args: Parameters<Redis['publish']>) =>
+          Promise.resolve(target.publish(...args)).catch((err: unknown) => {
+            logger.warn(
+              { err: err instanceof Error ? err.message : String(err) },
+              'socket.io redis adapter publish failed; continuing locally',
+            );
+            return 0;
+          });
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
   const { config, redis, bus, oidc, logger } = deps;
   const { names: cookieNames, secure } = cookieNamesFor(config);
@@ -189,7 +213,7 @@ export async function buildGateway(deps: GatewayDeps): Promise<Gateway> {
     adapterSubClient.on('error', (err) =>
       logger.warn({ err: err.message }, 'socket.io redis adapter sub client error'),
     );
-    socketAdapter = createAdapter(adapterPubClient, adapterSubClient);
+    socketAdapter = createAdapter(wrapAdapterPubClient(adapterPubClient, logger), adapterSubClient);
   }
 
   const sockets = attachSocketServer({

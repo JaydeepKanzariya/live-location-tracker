@@ -21,6 +21,13 @@ const config = loadConfig(GatewayEnvSchema);
 const logger = createLogger({ service: `gateway:${config.INSTANCE_ID}`, level: config.LOG_LEVEL });
 const metrics = createGatewayMetrics(`gateway:${config.INSTANCE_ID}`);
 
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error(
+    { err: reason instanceof Error ? reason.message : String(reason) },
+    'unhandled promise rejection in gateway',
+  );
+});
+
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 redis.on('error', (err) => logger.error({ err: err.message }, 'redis error'));
 

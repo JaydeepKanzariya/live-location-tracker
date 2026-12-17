@@ -19,6 +19,13 @@ const config = loadConfig(PresenceProjectorEnvSchema);
 const logger = createLogger({ service: 'presence-projector', level: config.LOG_LEVEL });
 const metrics = createPresenceProjectorMetrics('presence-projector');
 
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error(
+    { err: reason instanceof Error ? reason.message : String(reason) },
+    'unhandled promise rejection in presence-projector',
+  );
+});
+
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 redis.on('error', (err) => logger.error({ err: err.message }, 'redis error'));
 
