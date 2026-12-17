@@ -2,7 +2,7 @@
 
 # Static web build served directly by Caddy (never by Node, §5.2 & §5.4).
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS pruner
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS pruner
 WORKDIR /app
 RUN npm install -g turbo@2.11.13
 COPY package.json package-lock.json turbo.json tsconfig.base.json ./
@@ -10,7 +10,7 @@ COPY apps ./apps
 COPY packages ./packages
 RUN turbo prune @llt/web --docker
 
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS builder
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
 WORKDIR /app
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
@@ -22,7 +22,7 @@ RUN ln -sfn ../../packages/tsconfig node_modules/@llt/tsconfig \
   && npm run build -w @llt/contracts \
   && npm run build -w @llt/web
 
-FROM caddy:2.9.1-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0 AS runner
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS runner
 ARG OCI_SOURCE=https://github.com/JaydeepKanzariya/live-location-tracker
 ARG OCI_REVISION=unknown
 LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
