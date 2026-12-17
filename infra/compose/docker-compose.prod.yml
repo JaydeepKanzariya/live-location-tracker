@@ -96,6 +96,7 @@ services:
       GRAFANA_DOMAIN: ${GRAFANA_DOMAIN:?GRAFANA_DOMAIN is required}
       ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
       CSP_HEADER_NAME: ${CSP_HEADER_NAME:-Content-Security-Policy}
+      ARCGIS_API_KEY: ${ARCGIS_API_KEY:-}
     volumes:
       - caddy_data:/data
       - caddy_config:/config

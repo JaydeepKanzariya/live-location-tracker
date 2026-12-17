@@ -9,6 +9,8 @@
 # Optional:
 #   CSP_HEADER_NAME defaults to `Content-Security-Policy` (set to
 #                   `Content-Security-Policy-Report-Only` during initial rollout check).
+#   ARCGIS_API_KEY  referrer-restricted ArcGIS Location Platform API key injected at runtime
+#                   via `/runtime-config.js` (never baked into the container image).
 
 {
 	email {$ACME_EMAIL}
@@ -31,7 +33,7 @@
 	import common_security_headers
 	header {
 		Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=()"
-		{$CSP_HEADER_NAME:Content-Security-Policy} "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' wss://{$APP_DOMAIN}; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://{$AUTH_DOMAIN}; object-src 'none'"
+		{$CSP_HEADER_NAME:Content-Security-Policy} "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://static-map-tiles-api.arcgis.com https://server.arcgisonline.com; connect-src 'self' wss://{$APP_DOMAIN}; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://{$AUTH_DOMAIN}; object-src 'none'"
 	}
 
 	# Internal observability & liveness detail are never reachable through Caddy (§5.4).
@@ -65,6 +67,14 @@
 			flush_interval -1
 			header_up X-Real-IP {remote_host}
 		}
+	}
+
+	# Runtime frontend configuration injected from `.env.production` (never baked into the image).
+	# Uses Object.fromEntries to avoid literal `{}` braces that Caddy's runtime replacer could parse.
+	handle /runtime-config.js {
+		header Content-Type "application/javascript; charset=utf-8"
+		header Cache-Control "no-store"
+		respond `globalThis.__LLT_CONFIG__ = Object.freeze(Object.fromEntries([["arcgisApiKey", "{$ARCGIS_API_KEY:}"]]));` 200
 	}
 
 	# Static web SPA built by Vite (never served by Node).
