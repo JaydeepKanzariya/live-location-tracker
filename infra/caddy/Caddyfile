@@ -96,8 +96,8 @@
 {$AUTH_DOMAIN} {
 	import common_security_headers
 
-	# Block Keycloak admin console publicly (owner decision A2: reach via SSH tunnel only).
-	@admin path /admin /admin/*
+	# Block Keycloak admin console and master realm login publicly (reach via SSH tunnel only, A2 & S12).
+	@admin path /admin /admin/* /realms/master /realms/master/*
 	handle @admin {
 		respond "Forbidden" 403
 	}

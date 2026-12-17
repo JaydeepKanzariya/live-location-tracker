@@ -75,6 +75,15 @@ async function checkReadyAndHeaders() {
     `Keycloak /admin must return 403 publicly, got ${adminRes.status}`,
   );
 
+  const masterRealmRes = await fetchWithTimeout(
+    `${authBase}/realms/master/protocol/openid-connect/auth`,
+  );
+  assert.equal(
+    masterRealmRes.status,
+    403,
+    `Keycloak /realms/master must return 403 publicly, got ${masterRealmRes.status}`,
+  );
+
   const oidcRes = await fetchWithTimeout(
     `${authBase}/realms/tracker/.well-known/openid-configuration`,
   );

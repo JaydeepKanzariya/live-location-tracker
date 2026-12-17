@@ -9,13 +9,15 @@ dist
 .git
 .github
 
-# Environment secrets (never enter image layers)
-.env
-.env.*
+# Environment secrets at any depth (never enter image layers, S10)
+**/.env
+**/.env.*
 
 # Rendered secrets and test artifacts
 infra/keycloak/tracker-realm.prod.json
 infra/loadtest/sessions.json
+infra/loadtest/sessions.csv
+infra/loadtest/probe-sessions.json
 coverage
 playwright-report
 test-results

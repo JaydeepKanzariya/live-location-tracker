@@ -37,7 +37,6 @@ Run as `root` on a fresh Ubuntu 24.04 LTS VM (never commit the VM's IP or SSH ke
    sudo ufw allow 22/tcp
    sudo ufw allow 80/tcp
    sudo ufw allow 443/tcp
-   sudo ufw allow 443/udp
    sudo ufw --force enable
    sudo ufw status verbose
    ```

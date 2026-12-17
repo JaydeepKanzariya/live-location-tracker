@@ -89,7 +89,6 @@ services:
     ports:
       - '80:80'
       - '443:443'
-      - '443:443/udp'
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?APP_DOMAIN is required}
       AUTH_DOMAIN: ${AUTH_DOMAIN:?AUTH_DOMAIN is required}
@@ -120,7 +119,7 @@ services:
       grafana:
         condition: service_healthy
     healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 0']
+      test: ['CMD-SHELL', 'nc -z 127.0.0.1 80 && nc -z 127.0.0.1 443']
       interval: 15s
       timeout: 5s
       retries: 5
@@ -578,7 +577,7 @@ services:
       GF_USERS_ALLOW_SIGN_UP: 'false'
       GF_AUTH_ANONYMOUS_ENABLED: 'false'
       GF_ANALYTICS_REPORTING_ENABLED: 'false'
-      GRAFANA_ALERT_WEBHOOK_URL: ${GRAFANA_ALERT_WEBHOOK_URL:-http://127.0.0.1:9/disabled}
+      GRAFANA_ALERT_WEBHOOK_URL: ${GRAFANA_ALERT_WEBHOOK_URL:?GRAFANA_ALERT_WEBHOOK_URL is required}
     volumes:
       - grafana_data:/var/lib/grafana
       - ../grafana/provisioning:/etc/grafana/provisioning:ro
