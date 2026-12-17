@@ -1,6 +1,6 @@
 # Operations Runbook (Live Location Tracker v1)
 
-All commands assume SSH as `ops` on the production VM inside `/opt/live-location-tracker`.
+All commands assume SSH as `llt` on the production VM inside `/opt/live-location-tracker`.
 
 ```bash
 export COMPOSE="docker compose --env-file .env.production -f infra/compose/docker-compose.prod.yml"
@@ -66,6 +66,7 @@ cat /var/lib/live-location-tracker/previous_sha
    - `OIDC_CLIENT_SECRET`: update in Keycloak Admin UI (via SSH tunnel) AND `.env.production`, then roll `gateway-1` and `gateway-2`.
    - `REDIS_PASSWORD`: update `.env.production`, restart `redis`, then roll `gateway-1`, `gateway-2`, `presence-projector-1`, `presence-projector-2`.
    - `POSTGRES_PASSWORD` / `KEYCLOAK_DB_PASSWORD`: run `ALTER ROLE ... PASSWORD '...'` inside `timescaledb`, update `.env.production`, then restart dependent services.
+   - `ARCGIS_API_KEY`: update `.env.production`, then run `$COMPOSE up -d --no-deps caddy` (runtime-injected via `/runtime-config.js`; no image rebuild required).
 2. Never echo secrets to shell history (`set +o history` or edit with `nano`/`vim`).
 
 ---
@@ -114,7 +115,7 @@ Caddy returns `403` for `https://auth.<domain>/admin/*`. Reach the admin console
    ```
 2. From your local machine, open an SSH tunnel directly to `$KC_IP:8080`:
    ```bash
-   ssh -L 18080:<KC_IP>:8080 -N ops@<vm-host>
+   ssh -L 18080:<KC_IP>:8080 -N llt@<vm-host>
    ```
 3. Browse to `http://127.0.0.1:18080/admin/`. Close the SSH tunnel when finished.
 

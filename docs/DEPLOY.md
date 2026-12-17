@@ -8,14 +8,15 @@ This guide covers provisioning, hardening, deploying, and verifying Live Locatio
 
 Run as `root` on a fresh Ubuntu 24.04 LTS VM (never commit the VM's IP or SSH keys):
 
-1. **Create non-root sudo & deploy users:**
+1. **Create (or verify) the non-root sudo & deploy user (`llt`):**
+   If your VM does not already have the `llt` user, create it:
    ```bash
-   adduser --disabled-password ops
-   usermod -aG sudo ops
-   mkdir -p /home/ops/.ssh && cp /root/.ssh/authorized_keys /home/ops/.ssh/
-   chown -R ops:ops /home/ops/.ssh && chmod 700 /home/ops/.ssh && chmod 600 /home/ops/.ssh/authorized_keys
+   adduser --disabled-password llt
+   usermod -aG sudo llt
+   mkdir -p /home/llt/.ssh && cp /root/.ssh/authorized_keys /home/llt/.ssh/
+   chown -R llt:llt /home/llt/.ssh && chmod 700 /home/llt/.ssh && chmod 600 /home/llt/.ssh/authorized_keys
    ```
-   Create a dedicated deploy-only SSH keypair locally (`ssh-keygen -t ed25519 -f id_deploy_llt`), add the public key to `/home/ops/.ssh/authorized_keys`, and store the private key **only** in the GitHub `production` environment secret `DEPLOY_SSH_KEY`.
+   Create a dedicated deploy-only SSH keypair locally (`ssh-keygen -t ed25519 -f id_deploy_llt`), add the public key to `/home/llt/.ssh/authorized_keys`, and store the private key **only** in the GitHub `production` environment secret `SSH_PRIVATE_KEY`.
 
 2. **SSH hardening (keys only, no root or password login):**
    ```bash
@@ -55,7 +56,7 @@ Run as `root` on a fresh Ubuntu 24.04 LTS VM (never commit the VM's IP or SSH ke
 5. **Install Docker Engine (official repo) + daemon log rotation defaults:**
    ```bash
    curl -fsSL https://get.docker.com | sudo sh
-   sudo usermod -aG docker ops
+   sudo usermod -aG docker llt
    cat <<'EOF' | sudo tee /etc/docker/daemon.json
    {
      "log-driver": "json-file",
@@ -91,7 +92,7 @@ dig +short app.<domain> auth.<domain> grafana.<domain>
 
 ```bash
 sudo mkdir -p /opt/live-location-tracker /var/lib/live-location-tracker /var/backups/live-location-tracker
-sudo chown -R ops:ops /opt/live-location-tracker /var/lib/live-location-tracker /var/backups/live-location-tracker
+sudo chown -R llt:llt /opt/live-location-tracker /var/lib/live-location-tracker /var/backups/live-location-tracker
 chmod 700 /var/backups/live-location-tracker
 
 git clone https://github.com/JaydeepKanzariya/live-location-tracker.git /opt/live-location-tracker
@@ -107,7 +108,7 @@ openssl rand -base64 48 | tr -d '\n'; echo   # SESSION_SECRET, OIDC_CLIENT_SECRE
 openssl rand -hex 32                         # SESSION_ENCRYPTION_KEY (64 hex chars)
 ```
 
-Fill every field in `.env.production`. For the first deploy, set `CSP_HEADER_NAME=Content-Security-Policy-Report-Only`, verify zero CSP violations in browser DevTools across login/map/playback/worker, then switch to `CSP_HEADER_NAME=Content-Security-Policy` and re-run `caddy`.
+Fill every field in `.env.production` (including `ARCGIS_API_KEY` for ArcGIS Static Basemap Tiles and `GRAFANA_ALERT_WEBHOOK_URL` for private alert delivery). Caddy serves `ARCGIS_API_KEY` at runtime via `/runtime-config.js` so the key is never baked into GHCR images; for local Vite dev (`http://localhost:5173`), put `VITE_ARCGIS_API_KEY=<key>` in gitignored `apps/web/.env.local`. For the first deploy, set `CSP_HEADER_NAME=Content-Security-Policy-Report-Only`, verify zero CSP violations in browser DevTools across login/map/playback/worker, then switch to `CSP_HEADER_NAME=Content-Security-Policy` and re-run `caddy`.
 
 Authenticate Docker on the VM to pull private/public GHCR images if needed:
 ```bash
@@ -121,10 +122,11 @@ echo "<ghcr-read-packages-pat>" | docker login ghcr.io -u <github-user> --passwo
 1. In GitHub → **Settings → Environments → New environment**: create **`production`**:
    - Add yourself as **Required reviewer** (D6 human approval gate).
    - Add **Environment secrets**:
-     - `DEPLOY_HOST`: VM public IP or hostname
-     - `DEPLOY_USER`: `ops`
-     - `DEPLOY_SSH_KEY`: contents of `id_deploy_llt`
-     - `DEPLOY_KNOWN_HOSTS`: output of `ssh-keyscan -H <vm-host>`
+     - `SSH_HOST`: VM public IP or hostname
+     - `SSH_USER`: the deploy user on the VM (`llt`)
+     - `SSH_PRIVATE_KEY`: contents of the deploy private key (for example `id_deploy_llt`)
+     - `SSH_KNOWN_HOSTS`: one line `<vm-ip> ssh-ed25519 <key>`, taken from `/etc/ssh/ssh_host_ed25519_key.pub` on the VM (Windows `ssh-keyscan` may fail with `unsupported KEX method`)
+   - These are the only GitHub secrets the deploy needs. Domains live in `.env.production` on the VM, and the GHCR read token is used once in the `docker login` step above, never stored in GitHub.
    - Add **Environment variable** (optional): `DEPLOY_PATH=/opt/live-location-tracker`.
 
 2. In GitHub → **Settings → Branches → Branch protection rules** for `main`, require these status checks before merge:
@@ -152,7 +154,7 @@ Trigger **Actions → Deploy to Production → Run workflow** with the 40-char c
 After first boot:
 1. Open an SSH tunnel to Keycloak (since `/admin` is blocked at Caddy):
    ```bash
-   ssh -L 18080:127.0.0.1:8080 ops@<vm-host>
+   ssh -L 18080:127.0.0.1:8080 llt@<vm-host>
    ```
    (On the VM, bind a temporary local port forward if Keycloak is only on `llt_internal`: see `docs/RUNBOOK.md`.)
 2. Log in with `KC_BOOTSTRAP_ADMIN_USERNAME`, create a permanent admin user in the `master` realm with a strong password, verify login as the new admin, and **delete or disable the bootstrap admin account**.
@@ -161,7 +163,7 @@ After first boot:
 
 ## 6. Automated Nightly Backups & Restore Verification (§5.8)
 
-Add a nightly cron job for `ops` (`crontab -e`):
+Add a nightly cron job for `llt` (`crontab -e`):
 ```cron
 15 2 * * * cd /opt/live-location-tracker && bash infra/deploy/backup-postgres.sh >> /var/log/llt-backup.log 2>&1
 ```
@@ -190,7 +192,7 @@ Test on both **iOS Safari** and **Android Chrome** against `https://app.<domain>
 
 - [ ] Open `https://app.<domain>` → signed-out login hero loads cleanly with dark canvas and zero layout overflow.
 - [ ] Tap **Sign in** → lands on themed `signal` Keycloak page on `https://auth.<domain>`, fonts load, zero console/CSP errors.
-- [ ] Sign in as `alice` → redirects back to `https://app.<domain>`; confirm map tiles (`server.arcgisonline.com`) load cleanly with attribution visible and zero CSP blocks.
+- [ ] Sign in as `alice` → redirects back to `https://app.<domain>`; confirm map tiles (`static-map-tiles-api.arcgis.com`) load cleanly with attribution visible and zero CSP blocks.
 - [ ] Tap **Start sharing** and grant OS location permission → marker appears, Kafka echo confirmation updates (`Live`).
 - [ ] Walk / move ~20 m → marker updates smoothly and peer browser sees movement in real time.
 - [ ] Switch to another app / lock screen (**background the tab for 60 s**), then return to the browser tab:
