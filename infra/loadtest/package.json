@@ -1,0 +1,17 @@
+{
+  "name": "llt-loadtest",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone Artillery + Socket.IO v4 load test suite (run from a separate generator machine)",
+  "scripts": {
+    "provision": "node provision-users.mjs",
+    "cleanup": "node cleanup-users.mjs",
+    "steady": "artillery run scenario-steady.yml",
+    "spike": "artillery run scenario-spike.yml",
+    "probe": "node e2e-probe.mjs"
+  },
+  "dependencies": {
+    "artillery": "^2.0.21",
+    "socket.io-client": "^4.8.1"
+  }
+}

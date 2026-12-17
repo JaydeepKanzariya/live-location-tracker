@@ -2,44 +2,54 @@ import L from 'leaflet';
 import { useEffect } from 'react';
 import { MapContainer, Pane, TileLayer, useMap } from 'react-leaflet';
 import { usePrefersReducedMotion } from '../../hooks/usePrefersReducedMotion.js';
+import {
+  getBasemapSpec,
+  LEGACY_BASEMAP_ATTRIBUTION,
+  LEGACY_BASEMAP_TILES,
+} from '../../lib/basemap.js';
 import { DEFAULT_CENTER, DEFAULT_ZOOM, PEER_HUES } from '../../lib/geo.js';
 import type { ThemeMode } from '../../store/useUiStore.js';
 
-export const BASEMAP_TILES = {
-  dark: {
-    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-    reference:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-  },
-  light: {
-    base: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-    reference:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-  },
-} as const;
-
-export const BASEMAP_ATTRIBUTION = 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, OpenStreetMap';
+export const BASEMAP_TILES = LEGACY_BASEMAP_TILES;
+export const BASEMAP_ATTRIBUTION = LEGACY_BASEMAP_ATTRIBUTION;
 
 export interface BasemapLayersProps {
   theme: ThemeMode;
   /**
    * Opt-in separate Leaflet pane for the Esri Reference label layer so dark tile-pane
-   * darkening does not dim place names. Defaults to `false` so LiveMap is untouched.
+   * darkening does not dim place names. Used by the legacy 2-layer fallback; the
+   * ArcGIS Static Basemap Tiles API serves composite tiles with labels baked in.
    */
   separateLabelPane?: boolean;
 }
 
 export function BasemapLayers({ theme, separateLabelPane = false }: BasemapLayersProps) {
-  const tiles = theme === 'dark' ? BASEMAP_TILES.dark : BASEMAP_TILES.light;
+  const spec = getBasemapSpec(theme);
+
+  if (spec.kind === 'arcgis-static') {
+    return (
+      <TileLayer
+        key={`${theme}-arcgis-static`}
+        url={spec.url}
+        attribution={spec.attribution}
+        tileSize={spec.tileSize}
+        zoomOffset={spec.zoomOffset}
+        minZoom={spec.minZoom}
+        maxNativeZoom={spec.maxNativeZoom}
+        maxZoom={spec.maxZoom}
+      />
+    );
+  }
+
   const referenceLayer = (
     <TileLayer
       key={`${theme}-ref`}
-      url={tiles.reference}
+      url={spec.referenceUrl}
       // Spread only when set: an explicit `pane: undefined` overrides Leaflet's default
       // 'tilePane' and makes the layer crash on add.
       {...(separateLabelPane ? { pane: 'signal-labels' } : {})}
-      maxNativeZoom={16}
-      maxZoom={20}
+      maxNativeZoom={spec.maxNativeZoom}
+      maxZoom={spec.maxZoom}
       opacity={theme === 'dark' ? (separateLabelPane ? 0.88 : 0.78) : 0.85}
     />
   );
@@ -48,10 +58,10 @@ export function BasemapLayers({ theme, separateLabelPane = false }: BasemapLayer
     <>
       <TileLayer
         key={`${theme}-base`}
-        url={tiles.base}
-        attribution={BASEMAP_ATTRIBUTION}
-        maxNativeZoom={16}
-        maxZoom={20}
+        url={spec.baseUrl}
+        attribution={spec.attribution}
+        maxNativeZoom={spec.maxNativeZoom}
+        maxZoom={spec.maxZoom}
       />
       {separateLabelPane ? (
         <Pane name="signal-labels" style={{ zIndex: 250, pointerEvents: 'none' }}>

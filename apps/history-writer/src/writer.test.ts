@@ -1,6 +1,7 @@
 import { TOPIC_NAMES, type LocationUpdatedEvent } from '@llt/contracts';
 import { InMemoryEventBus, type BatchContext, type ConsumedMessage } from '@llt/kafka';
-import { createLogger } from '@llt/observability';
+import { createHistoryWriterMetrics, createLogger, getTracer } from '@llt/observability';
+import { installInMemorySpanCapture } from '@llt/observability/testing';
 import { describe, expect, it, vi } from 'vitest';
 import type { KeptPoint, WritePlan } from './planner.js';
 import type { HistoryRepository, WriteBatchResult } from './repository.js';
@@ -763,5 +764,142 @@ describe('HistoryWriter (unit)', () => {
     expect(dlqRecords[0]?.key).toBe('poison-row');
     expect(dlqRecords[0]?.headers?.['x-error']).toContain('23503');
     expect(committed).toEqual(['12']);
+  });
+
+  it('[#9] evicts cached userState for revoked partitions on rebalance while preserving retained partitions', async () => {
+    const bus = new InMemoryEventBus(2);
+    await bus.connect();
+    const repo = new FakeRepo();
+    const seedSpy = vi.spyOn(repo, 'getLastKeptForUsers');
+
+    const writer = new HistoryWriter({
+      bus,
+      repo,
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      groupId: 'location-db-writer',
+      batchMaxSize: 500,
+      downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+      logger: createLogger({ service: 'test', level: 'silent' }),
+    });
+    await writer.start();
+
+    const makeBatch = (partition: number, userId: string, offset: string, receivedAt: number) => ({
+      topic: TOPIC_NAMES.LOCATION_UPDATES,
+      partition,
+      messages: [
+        {
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          partition,
+          offset,
+          key: userId,
+          value: JSON.stringify(validEvent({ userId, receivedAt, occurredAt: receivedAt - 10 })),
+          headers: {},
+          timestamp: String(receivedAt),
+        },
+      ],
+      commitOffset: async () => {},
+      pause: () => {},
+      resume: () => {},
+    });
+
+    // Populate cache for user-p0 on partition 0 and user-p1 on partition 1.
+    await writer.handleBatch(makeBatch(0, 'user-p0', '0', NOW));
+    await writer.handleBatch(makeBatch(1, 'user-p1', '0', NOW));
+    expect(writer.trackedUserCount).toBe(2);
+    expect(seedSpy).toHaveBeenCalledTimes(2);
+
+    // Rebalance revokes partition 0 only.
+    await bus.triggerPartitionsRevoked('location-db-writer', [
+      { topic: TOPIC_NAMES.LOCATION_UPDATES, partition: 0 },
+    ]);
+    expect(writer.trackedUserCount).toBe(1);
+
+    // user-p1 (still owned on partition 1) stays cached: zero extra DB lookup.
+    await writer.handleBatch(makeBatch(1, 'user-p1', '1', NOW + 5_000));
+    expect(seedSpy).toHaveBeenCalledTimes(2);
+
+    // When partition 0 returns, user-p0 is re-seeded from DB rather than using stale pre-rebalance state.
+    repo.lastKept.set('user-p0', {
+      eventId: crypto.randomUUID(),
+      lat: 23.0225,
+      lng: 72.5714,
+      receivedAt: NOW + 10_000,
+    });
+    await writer.handleBatch(makeBatch(0, 'user-p0', '1', NOW + 15_000));
+    expect(seedSpy).toHaveBeenCalledTimes(3);
+    expect(seedSpy).toHaveBeenLastCalledWith(['user-p0']);
+
+    await writer.stop();
+  });
+
+  it('[§5.6] batch consumer attaches span links to producer spans, records db.insert + metrics, and never logs lat/lng/raw sub in spans', async () => {
+    const capture = installInMemorySpanCapture();
+    try {
+      const bus = new InMemoryEventBus(1);
+      await bus.connect();
+      const repo = new FakeRepo();
+      const metrics = createHistoryWriterMetrics('history-writer-test');
+      const writer = new HistoryWriter({
+        bus,
+        repo,
+        topic: TOPIC_NAMES.LOCATION_UPDATES,
+        groupId: 'location-db-writer',
+        batchMaxSize: 500,
+        downsample: { minDistanceM: 10, minIntervalMs: 30_000 },
+        logger: createLogger({ service: 'test', level: 'silent' }),
+        metrics,
+      });
+      await writer.start();
+
+      const rawSub = 'raw-hw-oidc-sub-alice';
+      const tracer = getTracer('producer-test');
+      let producerSpanId = '';
+      await tracer.startActiveSpan('kafka.produce', async (span) => {
+        producerSpanId = span.spanContext().spanId;
+        await bus.publish({
+          topic: TOPIC_NAMES.LOCATION_UPDATES,
+          key: rawSub,
+          value: JSON.stringify(
+            validEvent({
+              userId: rawSub,
+              position: {
+                lat: 23.022599,
+                lng: 72.571488,
+                accuracyM: 10,
+                headingDeg: null,
+                speedMps: null,
+              },
+            }),
+          ),
+        });
+        span.end();
+      });
+
+      const spans = capture.getSpans();
+      const consumeSpan = spans.find((s) => s.name === 'kafka.consume');
+      const dbSpan = spans.find((s) => s.name === 'db.insert');
+      expect(consumeSpan).toBeDefined();
+      expect(dbSpan).toBeDefined();
+      expect(consumeSpan!.links.some((l) => l.context.spanId === producerSpanId)).toBe(true);
+
+      for (const span of spans) {
+        for (const [k, v] of Object.entries(span.attributes)) {
+          expect(k.toLowerCase()).not.toContain('lat');
+          expect(k.toLowerCase()).not.toContain('lng');
+          expect(String(v)).not.toContain(rawSub);
+          expect(String(v)).not.toContain('23.022599');
+          expect(String(v)).not.toContain('72.571488');
+        }
+      }
+
+      const prom = await metrics.registry.metrics();
+      expect(prom).toContain('db_rows_inserted_total{service="history-writer-test"} 1');
+      expect(prom).toContain(
+        'events_consumed_total{group="location-db-writer",service="history-writer-test"} 1',
+      );
+      await writer.stop();
+    } finally {
+      await capture.restore();
+    }
   });
 });

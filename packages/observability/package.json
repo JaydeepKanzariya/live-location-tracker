@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk.d.ts",
+      "import": "./dist/sdk.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
     }
   },
   "scripts": {
@@ -18,6 +26,13 @@
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.0",
-    "pino": "^9.6.0"
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/core": "^2.12.1",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/resources": "^2.12.1",
+    "@opentelemetry/sdk-node": "^0.302.0",
+    "@opentelemetry/sdk-trace-base": "^2.12.1",
+    "pino": "^9.6.0",
+    "prom-client": "^15.1.3"
   }
 }

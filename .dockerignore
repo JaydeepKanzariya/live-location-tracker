@@ -1,0 +1,37 @@
+# Dependencies and build caches
+node_modules
+**/node_modules
+.turbo
+dist
+**/dist
+
+# Git and CI metadata
+.git
+.github
+
+# Environment secrets at any depth (never enter image layers, S10)
+**/.env
+**/.env.*
+
+# Rendered secrets and test artifacts
+infra/keycloak/tracker-realm.prod.json
+infra/loadtest/sessions.json
+infra/loadtest/sessions.csv
+infra/loadtest/probe-sessions.json
+coverage
+playwright-report
+test-results
+*.log
+.DS_Store
+
+# Documentation and screenshots
+docs
+README.md
+DESIGN.md
+
+# Untouched v0 JS prototype (never packaged into v1 images)
+src
+public
+test
+scripts
+docker-compose.yml

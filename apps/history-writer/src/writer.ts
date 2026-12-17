@@ -1,5 +1,12 @@
 import { LocationUpdatedEventSchema } from '@llt/contracts';
 import type { BatchContext, ConsumedMessage, ConsumerHandle, EventBus } from '@llt/kafka';
+import {
+  extractSpanLinks,
+  getTracer,
+  SpanKind,
+  SpanStatusCode,
+  type HistoryWriterMetrics,
+} from '@llt/observability';
 import type { Logger } from 'pino';
 import {
   planBatchWrites,
@@ -12,6 +19,7 @@ import type { HistoryRepository, WriteBatchResult } from './repository.js';
 
 const DEFAULT_MAX_TRACKED_USERS = 100_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 3_000;
+const getHistoryWriterTracer = () => getTracer('@llt/history-writer');
 
 /**
  * Bounded LRU map using JS Map insertion order (oldest entry first).
@@ -54,6 +62,17 @@ export class BoundedLruMap<K, V> {
     }
     this.map.set(key, value);
   }
+
+  deleteWhere(predicate: (value: V, key: K) => boolean): number {
+    let removed = 0;
+    for (const [key, value] of this.map) {
+      if (predicate(value, key)) {
+        this.map.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
 }
 
 export interface HistoryWriterOptions {
@@ -65,6 +84,7 @@ export interface HistoryWriterOptions {
   batchMaxSize: number;
   downsample: DownsampleOptions;
   logger: Logger;
+  metrics?: HistoryWriterMetrics;
   /** DLQ topic for poison records (KAFKA_DLQ_TOPIC); defaults to the bus default when unset. */
   dlqTopic?: string;
   /** Cap on cached per-user downsampling entries in memory (default 100,000). */
@@ -177,9 +197,14 @@ function chunkMessages(messages: readonly ConsumedMessage[], size: number): Cons
  *   backoff + jitter so consumer membership stays alive across 60 s+ outages on both Confluent
  *   and KafkaJS drivers, and resumes once healthy.
  */
+interface CachedUserState {
+  partition: number;
+  kept: KeptPoint | null;
+}
+
 export class HistoryWriter {
-  /** `null` = checked DB, user had no stored rows yet; `KeptPoint` = latest kept history row. */
-  private readonly userState: BoundedLruMap<string, KeptPoint | null>;
+  /** `kept: null` = checked DB, user had no stored rows yet; `KeptPoint` = latest kept history row. */
+  private readonly userState: BoundedLruMap<string, CachedUserState>;
   private consumer: ConsumerHandle | undefined;
   private stopped = false;
 
@@ -199,6 +224,16 @@ export class HistoryWriter {
     return this.userState.size;
   }
 
+  /**
+   * Evicts cached per-user downsampling state for partitions revoked during a Kafka rebalance (#9),
+   * so returning partitions always re-seed from TimescaleDB rather than reusing stale pre-rebalance state.
+   */
+  evictPartitions(partitions: ReadonlyArray<number>): number {
+    if (partitions.length === 0) return 0;
+    const revoked = new Set(partitions);
+    return this.userState.deleteWhere((state) => revoked.has(state.partition));
+  }
+
   async start(): Promise<void> {
     this.stopped = false;
     const { bus, groupId, topic, logger } = this.options;
@@ -208,6 +243,13 @@ export class HistoryWriter {
         topics: [topic],
         fromBeginning: true, // replay retained events when a brand-new writer group starts
         autoCommit: false, // manual commit strictly AFTER Postgres COMMIT
+        onPartitionsRevoked: (revoked) => {
+          const partitions = revoked.filter((tp) => tp.topic === topic).map((tp) => tp.partition);
+          const evicted = this.evictPartitions(partitions);
+          if (partitions.length > 0) {
+            logger.info({ partitions, evicted }, 'evicted userState for revoked partitions');
+          }
+        },
       },
       async (batch) => this.handleBatch(batch),
     );
@@ -228,23 +270,61 @@ export class HistoryWriter {
     batch: BatchContext,
     messages: readonly ConsumedMessage[],
   ): Promise<void> {
-    const { logger } = this.options;
+    const links = extractSpanLinks(messages);
+    return getHistoryWriterTracer().startActiveSpan(
+      'kafka.consume',
+      {
+        kind: SpanKind.CONSUMER,
+        links,
+        attributes: {
+          'messaging.system': 'kafka',
+          'messaging.destination.name': batch.topic,
+          'messaging.operation.type': 'receive',
+          'messaging.consumer.group.name': this.options.groupId,
+          'messaging.destination.partition.id': String(batch.partition),
+          'messaging.batch.message_count': messages.length,
+        },
+      },
+      async (batchSpan) => {
+        try {
+          await this.processChunkInner(batch, messages);
+        } catch (err) {
+          batchSpan.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: 'batch_error',
+          });
+          throw err;
+        } finally {
+          batchSpan.end();
+        }
+      },
+    );
+  }
+
+  private async processChunkInner(
+    batch: BatchContext,
+    messages: readonly ConsumedMessage[],
+  ): Promise<void> {
+    const { logger, metrics, groupId } = this.options;
     const validRecords: ValidatedRecord[] = [];
 
     for (const msg of messages) {
       this.eventsConsumedTotal += 1;
+      metrics?.eventsConsumedTotal.inc({ group: groupId });
       if (msg.value === null) continue; // tombstone: nothing to persist
 
       let parsedJson: unknown;
       try {
         parsedJson = JSON.parse(msg.value);
       } catch (err) {
+        metrics?.eventsInvalidTotal.inc({ reason: 'invalid_json' });
         await this.sendToDlq(batch, msg, err instanceof Error ? err.message : 'invalid JSON');
         continue;
       }
 
       const validated = LocationUpdatedEventSchema.safeParse(parsedJson);
       if (!validated.success) {
+        metrics?.eventsInvalidTotal.inc({ reason: 'schema_invalid' });
         await this.sendToDlq(batch, msg, validated.error.message);
         continue;
       }
@@ -282,9 +362,9 @@ export class HistoryWriter {
 
     while (!this.stopped) {
       try {
-        const lastKeptView = await this.loadLastKeptForBatch(validItems);
+        const lastKeptView = await this.loadLastKeptForBatch(validItems, batch.partition);
         const plan = planBatchWrites(validItems, lastKeptView, this.options.downsample);
-        const result = await this.options.repo.writeBatch(plan);
+        const result = await this.writeBatchTraced(plan);
 
         if (paused) {
           batch.resume();
@@ -344,10 +424,12 @@ export class HistoryWriter {
 
     // Advance per-user downsampling state ONLY after the DB transaction committed, and only from
     // rows that were actually inserted (rows filtered by an erasure marker must not become state).
-    this.advanceUserState(committedPlan, writeResult);
+    this.advanceUserState(committedPlan, writeResult, batch.partition);
     this.rowsInsertedTotal += writeResult.historyInserted;
     this.downsampledTotal += committedPlan.skippedDownsampled;
     this.skippedOutOfOrderTotal += committedPlan.skippedOutOfOrder;
+    metrics?.dbRowsInsertedTotal.inc(writeResult.historyInserted);
+    metrics?.historyDownsampledTotal.inc(committedPlan.skippedDownsampled);
 
     // Test-only fault-injection hook (unused in production; see history-writer.integration.test.ts).
     if (this.options.onAfterDbCommitBeforeOffsetCommit) {
@@ -407,19 +489,21 @@ export class HistoryWriter {
         while (!this.stopped) {
           try {
             const singleItems = [record.item];
-            const lastKeptView = await this.loadLastKeptForBatch(singleItems);
+            const lastKeptView = await this.loadLastKeptForBatch(singleItems, batch.partition);
             const plan = planBatchWrites(singleItems, lastKeptView, this.options.downsample);
-            const result = await this.options.repo.writeBatch(plan);
+            const result = await this.writeBatchTraced(plan);
 
             if (paused) {
               batch.resume();
               paused = false;
             }
 
-            this.advanceUserState(plan, result);
+            this.advanceUserState(plan, result, batch.partition);
             this.rowsInsertedTotal += result.historyInserted;
             this.downsampledTotal += plan.skippedDownsampled;
             this.skippedOutOfOrderTotal += plan.skippedOutOfOrder;
+            this.options.metrics?.dbRowsInsertedTotal.inc(result.historyInserted);
+            this.options.metrics?.historyDownsampledTotal.inc(plan.skippedDownsampled);
             if (plan.historyRows.length > 0 || plan.latestRows.length > 0) {
               anyDbWriteCommitted = true;
             }
@@ -492,7 +576,7 @@ export class HistoryWriter {
     const erasedAt = await this.options.repo.getErasedAtForUsers(userIds);
     for (const [userId, erasedAtMs] of erasedAt) {
       const state = this.userState.get(userId);
-      if (state && state.receivedAt <= erasedAtMs) {
+      if (state?.kept && state.kept.receivedAt <= erasedAtMs) {
         this.userState.delete(userId);
       }
     }
@@ -503,10 +587,10 @@ export class HistoryWriter {
    * insert (filtered by an erasure marker, or already present) is not trusted as state: the user's
    * state is dropped and re-seeded from `location_history` on their next event.
    */
-  private advanceUserState(plan: WritePlan, result: WriteBatchResult): void {
+  private advanceUserState(plan: WritePlan, result: WriteBatchResult, partition: number): void {
     for (const [userId, kept] of plan.keptUpdates) {
       if (result.insertedEventIds.has(kept.eventId)) {
-        this.userState.set(userId, kept);
+        this.userState.set(userId, { partition, kept });
       } else {
         this.userState.delete(userId);
       }
@@ -515,6 +599,7 @@ export class HistoryWriter {
 
   private async loadLastKeptForBatch(
     items: readonly ValidatedBatchItem[],
+    partition: number,
   ): Promise<Map<string, KeptPoint>> {
     const batchUserIds = [...new Set(items.map((i) => i.event.userId))];
     await this.dropErasedState(batchUserIds);
@@ -528,14 +613,14 @@ export class HistoryWriter {
     if (unknown.length > 0) {
       const fromDb = await this.options.repo.getLastKeptForUsers(unknown);
       for (const userId of unknown) {
-        this.userState.set(userId, fromDb.get(userId) ?? null);
+        this.userState.set(userId, { partition, kept: fromDb.get(userId) ?? null });
       }
     }
 
     const view = new Map<string, KeptPoint>();
     for (const userId of batchUserIds) {
       const state = this.userState.get(userId);
-      if (state) view.set(userId, state);
+      if (state?.kept) view.set(userId, state.kept);
     }
     return view;
   }
@@ -594,9 +679,42 @@ export class HistoryWriter {
     }
 
     this.eventsInvalidTotal += 1;
+    this.options.metrics?.dlqRecordsTotal.inc({ group: this.options.groupId });
     this.options.logger.warn(
       { topic: msg.topic, partition: msg.partition, offset: msg.offset, reason: errorMessage },
       'poison location record routed to DLQ',
+    );
+  }
+
+  private async writeBatchTraced(plan: WritePlan): Promise<WriteBatchResult> {
+    return getHistoryWriterTracer().startActiveSpan(
+      'db.insert',
+      {
+        kind: SpanKind.CLIENT,
+        attributes: {
+          'db.system.name': 'postgresql',
+          'db.operation.name': 'INSERT',
+          'db.collection.name': 'location_history',
+          'db.batch.size': plan.historyRows.length,
+        },
+      },
+      async (span) => {
+        const startMs = performance.now();
+        try {
+          return await this.options.repo.writeBatch(plan);
+        } catch (err) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: 'db_insert_error',
+          });
+          throw err;
+        } finally {
+          this.options.metrics?.dbBatchDurationSeconds.observe(
+            (performance.now() - startMs) / 1_000,
+          );
+          span.end();
+        }
+      },
     );
   }
 

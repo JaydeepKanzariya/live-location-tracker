@@ -1,0 +1,99 @@
+name: Deploy to Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: '40-character git SHA built and signed by CI on main'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Verify signatures & rolling deploy to production VM
+    runs-on: ubuntu-latest
+    # Protected GitHub Environment with the owner configured as required reviewer (D6).
+    environment: production
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Validate image_tag input
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          if ! [[ "${IMAGE_TAG}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: image_tag must be a 40-character lowercase git SHA" >&2
+            exit 1
+          fi
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Login to GHCR for signature verification
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify cosign keyless signatures & resolve immutable image digests
+        id: verify
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          IDENTITY_REGEX="^https://github\.com/${REPO}/\.github/workflows/ci\.yml@refs/heads/main$"
+          for svc in gateway history-writer presence-projector caddy keycloak; do
+            IMG="ghcr.io/${OWNER_LOWER}/live-location-tracker-${svc}:${IMAGE_TAG}"
+            echo "Verifying cosign signature for ${IMG}..."
+            VERIFIED_JSON=$(cosign verify \
+              --certificate-identity-regexp "${IDENTITY_REGEX}" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "${IMG}")
+            DIGEST=$(printf '%s' "${VERIFIED_JSON}" | jq -r '.[0].critical.image["docker-manifest-digest"]')
+            if ! [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: failed to extract verified digest for ${svc}" >&2
+              exit 1
+            fi
+            KEY=$(echo "${svc}" | tr '[:lower:]-' '[:upper:]_')
+            echo "${KEY}_IMAGE_REF=@${DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "  verified ${svc}@${DIGEST}"
+          done
+          echo "All 5 production image signatures verified and pinned to immutable digests."
+
+      - name: Execute rolling deploy + smoke test + automatic rollback on VM
+        env:
+          # Environment secrets on `production` (names chosen by the owner).
+          DEPLOY_SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_USER: ${{ secrets.SSH_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/live-location-tracker' }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          GATEWAY_IMAGE_REF: ${{ steps.verify.outputs.GATEWAY_IMAGE_REF }}
+          HISTORY_WRITER_IMAGE_REF: ${{ steps.verify.outputs.HISTORY_WRITER_IMAGE_REF }}
+          PRESENCE_PROJECTOR_IMAGE_REF: ${{ steps.verify.outputs.PRESENCE_PROJECTOR_IMAGE_REF }}
+          CADDY_IMAGE_REF: ${{ steps.verify.outputs.CADDY_IMAGE_REF }}
+          KEYCLOAK_IMAGE_REF: ${{ steps.verify.outputs.KEYCLOAK_IMAGE_REF }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/id_deploy \
+            -o StrictHostKeyChecking=yes \
+            -o BatchMode=yes \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            "cd '${DEPLOY_PATH}' && git fetch --quiet origin main && git checkout --detach '${IMAGE_TAG}' && GATEWAY_IMAGE_REF='${GATEWAY_IMAGE_REF}' HISTORY_WRITER_IMAGE_REF='${HISTORY_WRITER_IMAGE_REF}' PRESENCE_PROJECTOR_IMAGE_REF='${PRESENCE_PROJECTOR_IMAGE_REF}' CADDY_IMAGE_REF='${CADDY_IMAGE_REF}' KEYCLOAK_IMAGE_REF='${KEYCLOAK_IMAGE_REF}' bash infra/deploy/deploy.sh '${IMAGE_TAG}'"

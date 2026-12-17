@@ -22,6 +22,11 @@ export interface ConsumedMessage {
   timestamp: string;
 }
 
+export interface TopicPartitionRef {
+  topic: string;
+  partition: number;
+}
+
 export interface SubscribeOptions {
   /**
    * Consumer group ID determines Kafka delivery topology:
@@ -38,6 +43,11 @@ export interface SubscribeOptions {
    * Kafka offsets only AFTER the downstream DB transaction commits.
    */
   autoCommit?: boolean;
+  /**
+   * Invoked when partitions are revoked during a consumer-group rebalance so stateful consumers
+   * (such as `history-writer`) can evict per-partition caches (#9).
+   */
+  onPartitionsRevoked?: (partitions: ReadonlyArray<TopicPartitionRef>) => void | Promise<void>;
 }
 
 export interface BatchContext {
