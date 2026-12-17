@@ -2,6 +2,9 @@
 set -euo pipefail
 
 # Rolls back production to the previous recorded SHA (or an explicit SHA argument).
+# Clears any failed target's *_IMAGE_REF overrides so deploy.sh resolves or loads the
+# target SHA's own verified @sha256: digests.
+#
 # Usage:
 #   bash infra/deploy/rollback.sh [40-char-git-sha]
 
@@ -25,6 +28,8 @@ if ! [[ "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
 fi
 
 echo "=== Rolling back Live Location Tracker to ${TARGET_SHA} ==="
+unset GATEWAY_IMAGE_REF HISTORY_WRITER_IMAGE_REF PRESENCE_PROJECTOR_IMAGE_REF CADDY_IMAGE_REF KEYCLOAK_IMAGE_REF
+
 cd "${REPO_ROOT}"
 git fetch --quiet origin main || true
 git checkout --detach "${TARGET_SHA}"

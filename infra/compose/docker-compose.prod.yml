@@ -25,7 +25,7 @@ x-node-hardening: &node-hardening
 
 x-gateway-common: &gateway-common
   <<: *node-hardening
-  image: ghcr.io/${GHCR_OWNER}/live-location-tracker-gateway:${IMAGE_TAG}
+  image: ghcr.io/${GHCR_OWNER}/live-location-tracker-gateway${GATEWAY_IMAGE_REF:-:${IMAGE_TAG}}
   restart: unless-stopped
   stop_grace_period: 25s
   mem_limit: 512m
@@ -55,7 +55,7 @@ x-gateway-common: &gateway-common
 
 x-projector-common: &projector-common
   <<: *node-hardening
-  image: ghcr.io/${GHCR_OWNER}/live-location-tracker-presence-projector:${IMAGE_TAG}
+  image: ghcr.io/${GHCR_OWNER}/live-location-tracker-presence-projector${PRESENCE_PROJECTOR_IMAGE_REF:-:${IMAGE_TAG}}
   restart: unless-stopped
   stop_grace_period: 15s
   mem_limit: 384m
@@ -84,7 +84,7 @@ services:
   # Edge reverse proxy + static web SPA (ONLY service publishing host ports)
   # ============================================================================
   caddy:
-    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-caddy:${IMAGE_TAG}
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-caddy${CADDY_IMAGE_REF:-:${IMAGE_TAG}}
     restart: unless-stopped
     ports:
       - '80:80'
@@ -200,7 +200,7 @@ services:
 
   db-migrate:
     <<: *node-hardening
-    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-history-writer:${IMAGE_TAG}
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-history-writer${HISTORY_WRITER_IMAGE_REF:-:${IMAGE_TAG}}
     restart: 'no'
     command: ['apps/history-writer/dist/db/migrate.js']
     mem_limit: 256m
@@ -216,7 +216,7 @@ services:
 
   history-writer:
     <<: *node-hardening
-    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-history-writer:${IMAGE_TAG}
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-history-writer${HISTORY_WRITER_IMAGE_REF:-:${IMAGE_TAG}}
     restart: unless-stopped
     stop_grace_period: 20s
     mem_limit: 512m
@@ -401,7 +401,7 @@ services:
       start_period: 20s
 
   keycloak:
-    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-keycloak:${IMAGE_TAG}
+    image: ghcr.io/${GHCR_OWNER}/live-location-tracker-keycloak${KEYCLOAK_IMAGE_REF:-:${IMAGE_TAG}}
     restart: unless-stopped
     command: ['start', '--optimized', '--import-realm']
     mem_limit: 1536m

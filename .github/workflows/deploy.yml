@@ -45,7 +45,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify cosign keyless signatures for all production images
+      - name: Verify cosign keyless signatures & resolve immutable image digests
+        id: verify
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           REPO: ${{ github.repository }}
@@ -55,12 +56,20 @@ jobs:
           for svc in gateway history-writer presence-projector caddy keycloak; do
             IMG="ghcr.io/${OWNER_LOWER}/live-location-tracker-${svc}:${IMAGE_TAG}"
             echo "Verifying cosign signature for ${IMG}..."
-            cosign verify \
+            VERIFIED_JSON=$(cosign verify \
               --certificate-identity-regexp "${IDENTITY_REGEX}" \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-              "${IMG}" >/dev/null
+              "${IMG}")
+            DIGEST=$(printf '%s' "${VERIFIED_JSON}" | jq -r '.[0].critical.image["docker-manifest-digest"]')
+            if ! [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "ERROR: failed to extract verified digest for ${svc}" >&2
+              exit 1
+            fi
+            KEY=$(echo "${svc}" | tr '[:lower:]-' '[:upper:]_')
+            echo "${KEY}_IMAGE_REF=@${DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "  verified ${svc}@${DIGEST}"
           done
-          echo "All 5 production image signatures verified."
+          echo "All 5 production image signatures verified and pinned to immutable digests."
 
       - name: Execute rolling deploy + smoke test + automatic rollback on VM
         env:
@@ -71,6 +80,11 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/live-location-tracker' }}
           IMAGE_TAG: ${{ inputs.image_tag }}
+          GATEWAY_IMAGE_REF: ${{ steps.verify.outputs.GATEWAY_IMAGE_REF }}
+          HISTORY_WRITER_IMAGE_REF: ${{ steps.verify.outputs.HISTORY_WRITER_IMAGE_REF }}
+          PRESENCE_PROJECTOR_IMAGE_REF: ${{ steps.verify.outputs.PRESENCE_PROJECTOR_IMAGE_REF }}
+          CADDY_IMAGE_REF: ${{ steps.verify.outputs.CADDY_IMAGE_REF }}
+          KEYCLOAK_IMAGE_REF: ${{ steps.verify.outputs.KEYCLOAK_IMAGE_REF }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "${DEPLOY_SSH_KEY}" > ~/.ssh/id_deploy
@@ -82,4 +96,4 @@ jobs:
             -o StrictHostKeyChecking=yes \
             -o BatchMode=yes \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd '${DEPLOY_PATH}' && git fetch --quiet origin main && git checkout --detach '${IMAGE_TAG}' && bash infra/deploy/deploy.sh '${IMAGE_TAG}'"
+            "cd '${DEPLOY_PATH}' && git fetch --quiet origin main && git checkout --detach '${IMAGE_TAG}' && GATEWAY_IMAGE_REF='${GATEWAY_IMAGE_REF}' HISTORY_WRITER_IMAGE_REF='${HISTORY_WRITER_IMAGE_REF}' PRESENCE_PROJECTOR_IMAGE_REF='${PRESENCE_PROJECTOR_IMAGE_REF}' CADDY_IMAGE_REF='${CADDY_IMAGE_REF}' KEYCLOAK_IMAGE_REF='${KEYCLOAK_IMAGE_REF}' bash infra/deploy/deploy.sh '${IMAGE_TAG}'"
