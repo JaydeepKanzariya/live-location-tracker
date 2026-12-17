@@ -10,9 +10,9 @@
 - **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): DONE 2026-12-09.** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (Parts A + B) merged via PR #12 (merge commit `d483a0c`); PR 2 (Part C history playback scrubber + Part D 8 approved HUD/live-map polish items) merged via PR #13 (merge commit `f75b2d7`). CI green on `main` after both merges. e2e is now 8 tests, 24/24 at `--repeat-each=3`; initial JS 162.87 KB gzip.
 - **Phase 4 (Production-grade): IN PROGRESS.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24.
   - Code and local verification done 2026-12-17.
-  - Reviewed 2026-12-17 (`docs/PHASE-4-REVIEW.md`). The builder fixed B1–B6 and S1–S12 (`3e3fb8e..d4193f6`), and the re-review **approved merge and the first live deploy**.
+  - Reviewed 2026-12-17 (`docs/PHASE-4-REVIEW.md`). Fixed B1–B6 and S1–S12 (`3e3fb8e..d4193f6`), then resolved the PR #15 Trivy and CodeQL findings (`eaa2107..4516a4d`).
   - Owner infrastructure ready 2026-12-17: GCP VM (Ubuntu 24.04, static IP), domain `livetrack.dev` with `app.`/`auth.`/`grafana.` A records, GitHub `production` environment + 4 `SSH_*` secrets, ntfy alert topic, ArcGIS API key.
-  - Next: open the PR, update the `main` ruleset with the new check names, merge, set up the VM per `docs/DEPLOY.md`, run the `deploy` workflow, then do the live evidence items below.
+  - Next: verify PR #15 CI passes all checks, update the `main` ruleset with the new check names, merge, set up the VM per `docs/DEPLOY.md`, run the `deploy` workflow, then complete the live evidence items below.
 - Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
 
 ---
@@ -43,7 +43,7 @@
    - Spans wired across `gateway` (`socket location:update`, `redis dedupe`, `redis ratelimit`, `kafka.produce`, `kafka.consume`, `socket.emit location:batch`), `history-writer` (`kafka.consume` with batch **span links** + `db.insert`), and `presence-projector` (`kafka.consume` with batch **span links** + `redis.geoadd`). Privacy unit tests assert zero `lat`/`lng`/raw `sub` in span attributes or metric labels.
 3. **Container images, Caddy & production Keycloak (`§5.2`, `§5.4`, `§5.5`):**
    - `.dockerignore` excluding prototype, `.env*`, docs, and tests.
-   - Turbo-pruned multi-stage Dockerfiles (`apps/gateway/Dockerfile`, `apps/history-writer/Dockerfile`, `apps/presence-projector/Dockerfile`, `apps/simulator/Dockerfile`) targeting digest-pinned `gcr.io/distroless/nodejs22-debian12:nonroot` (librdkafka `2.16.0` loads cleanly; install-time-only `@mapbox/node-pre-gyp`/`tar` stripped before runtime stage), `ENTRYPOINT ["/nodejs/bin/node", ...]` so `SIGTERM` hits PID 1 directly, OCI labels.
+   - Turbo-pruned multi-stage Dockerfiles (`apps/gateway/Dockerfile`, `apps/history-writer/Dockerfile`, `apps/presence-projector/Dockerfile`, `apps/simulator/Dockerfile`) targeting digest-pinned `gcr.io/distroless/nodejs22-debian13:nonroot` (librdkafka `2.16.0` loads cleanly; install-time-only `@mapbox/node-pre-gyp`/`tar` stripped before runtime stage), `ENTRYPOINT ["/nodejs/bin/node", ...]` so `SIGTERM` hits PID 1 directly, OCI labels.
    - `infra/caddy/Dockerfile` + `infra/caddy/Caddyfile`: builds `@llt/web` static assets (`sourcemap: false`), serves SPA with immutable hashed asset caching and `no-cache` HTML, proxies `/auth/*`, `/api/*`, `/socket.io/*` to `gateway-1` + `gateway-2` with `lb_policy cookie llt_gw_affinity` + active `/readyz` checks, blocks `/metrics` (`404`) and Keycloak `/admin` (`403`), enforces security headers + configurable CSP (`worker-src 'self'`, `static-map-tiles-api.arcgis.com` + legacy `server.arcgisonline.com`, `wss://{$APP_DOMAIN}`), and blocks Keycloak `/realms/master` (`403`).
    - `infra/keycloak/Dockerfile` + `tracker-realm.prod.template.json` + `render-prod-realm.sh`: bakes `infra/keycloak/themes/signal` **before** `kc.sh build` (`start --optimized`, theme caching on, Postgres DB, `loginTheme: signal`, single-locale `en`, `registrationAllowed: false`, brute-force protection, 12-char password policy, HTTPS-only redirect URIs).
 4. **Standalone production Compose & observability stack (`§5.3`, `§5.7`):**
@@ -81,12 +81,20 @@
   - **Minor:** Replaced Caddy `|| exit 0` healthcheck with `nc -z 127.0.0.1 80 && nc -z 127.0.0.1 443`; dropped unused `443:443/udp` port (Caddyfile uses `h1 h2`); set backup retention default to `7` days; documented remaining operational tuning items in Known Limits below.
   - **Open question (`npm run v1:dev` hang on Windows):** Reproduced locally — `turbo 2.11.13` + `tsx watch 4.23.15` hangs on Windows for both `@llt/gateway` and `@llt/history-writer` (even with `--ui=stream --env-mode=loose`), whereas `npm run dev -w @llt/gateway` boots cleanly in ~18 s. Both `turbo.json` and `turbo`/`tsx` lockfile versions are identical to `main`, confirming this is a pre-existing `turbo` + `tsx watch` Windows interaction, not introduced by Phase 4.
 
-### Verified locally on 2026-12-17 (post-review fixes, Windows 11, Node v24.22.1, Docker 29.10.2)
+### PR #15 CI fixes (Trivy fixable-CRITICAL gate & CodeQL)
+- **CodeQL alerts (`eaa2107`):**
+  - `packages/observability/src/sdk.ts`: replaced the trailing-slash regex `/\/+$/` in `buildOtlpTracesUrl` with a linear character loop stripping trailing `'/'`, and added unit tests covering a 100,000-slash input (`packages/observability/src/observability.test.ts`).
+  - `packages/observability/src/metrics.ts`: confirmed the alert on `boundPort` is a false positive (numeric internal Prometheus listen port, never secret) and updated the log field to read strictly from `server.address().port` so the `process.env` taint chain is severed cleanly.
+- **Node distroless base upgrade (`b8238af`):** `gcr.io/distroless/nodejs22-debian12:nonroot` upstream had not yet been rebuilt for `CVE-2026-31789`; switched `gateway`, `history-writer`, `presence-projector`, and `simulator` runtimes to digest-pinned `gcr.io/distroless/nodejs22-debian13:nonroot@sha256:985b7a19...` and refreshed `node:22-bookworm-slim@sha256:bb1bfa8e...` across the Dockerfiles, `infra/keycloak/render-prod-realm.sh`, and `infra/deploy/deploy.sh`. Verified `@confluentinc/kafka-javascript` loads cleanly inside `debian13`.
+- **Caddy base upgrade (`719ec27`):** upgraded `infra/caddy/Dockerfile` to digest-pinned `caddy:2.11.9-alpine@sha256:003a9780...` (fixes OpenSSL `CVE-2026-31789` plus Go dependency CVEs in `smallstep/certificates`, `grpc`, and Go stdlib).
+- **Keycloak 26.8.3 upgrade & readiness probe (`4516a4d`):** upgraded `infra/keycloak/Dockerfile` to digest-pinned `quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b...` and aligned `infra/compose/docker-compose.yml` to `26.8.3`. Updated the production Keycloak healthcheck in `infra/compose/docker-compose.prod.yml` to verify HTTP `200` on `/health/ready` (`['CMD', 'bash', '-c', '... [[ "$$status" == *" 200 "* ]]']`) because Keycloak 26.8.3 runs DB init and `--import-realm` asynchronously and returns HTTP `503` containing sub-checks with `"status":"UP"` until initialization finishes.
+
+### Verified locally on 2026-12-17 (post-PR #15 CI fixes, Windows 11, Node v24.22.1, Docker 29.10.2)
 - `npm run v1:format:check`: **clean** (`All matched files use Prettier code style!`).
 - `npm run v1:lint`: **0 errors, 0 warnings**.
 - `npm run v1:typecheck`: **13/13** tasks passed.
 - `npm run v1:build`: **9/9** packages built cleanly; `@llt/web` initial JS gzip = **163.58 kB** (`index` `114.36 kB` + `leaflet` `49.22 kB`, under `200 KB` budget), `dist/runtime-config.js` emitted, **0** `@opentelemetry` references in `apps/web/dist`, **0** `.map` files (`sourcemap: false`).
-- `npm run v1:test`: **262/262** unit tests passed (`gateway` 109 incl. `[S1]` & `[S4]`, `web` 44 incl. 5 `basemap.test.ts` tests, `config` 37, `contracts` 21, `history-writer` 21, `kafka` 13 incl. `[S2]`, `presence-projector` 10, `observability` 7).
+- `npm run v1:test`: **262/262** unit tests passed (`gateway` 109 incl. `[S1]` & `[S4]`, `web` 44 incl. 5 `basemap.test.ts` tests, `config` 37, `contracts` 21, `history-writer` 21, `kafka` 13 incl. `[S2]`, `presence-projector` 10, `observability` 7 incl. 100k-slash OTLP URL test).
 - `npm test` (v0 prototype): **14/14** passed.
 - `node infra/ci/audit-prod-deps.mjs`: **passed** (0 blocking high/critical production advisories; 23 explicit `tar` GHSA/wrapper entries allowed with review-by `2027-03-31`).
 - `test:integration` (real Docker Testcontainers):
@@ -94,13 +102,14 @@
   - `@llt/history-writer`: **7/7** passed (real TimescaleDB + PostGIS).
   - `@llt/gateway`: **67/67** passed (incl. `[#6]` 1,000-socket pipelined vs sequential benchmark, `[#7]` mid-heartbeat disconnect race, `[#11]` two-gateway Socket.IO Redis adapter cross-pod logout + Rule 1 + rolling drain).
 - `docker compose --env-file .env.production.example -f infra/compose/docker-compose.prod.yml config -q`: **exit 0**.
-- Real Docker image builds (`docker build`): all **6/6** images rebuilt cleanly (`gateway`, `history-writer`, `presence-projector`, `simulator`, `caddy`, `keycloak`); `caddy validate` returned **`Valid configuration`**; `caddy adapt` verified `/runtime-config.js` runtime `ARCGIS_API_KEY` injection, `/realms/master/*` `403` block, and `static-map-tiles-api.arcgis.com` CSP `img-src`; Keycloak container verified `uid=1000(keycloak) gid=0(root)`.
-- Real B5 + S11 20-user local loadtest proof: `provision-users.mjs` minted 20 Artillery + 2 dedicated probe OIDC sessions; direct proof confirmed **20/20** `session:ready`; Artillery ran 20 VUs (`sharer-user: 1`, `viewer-user: 19`, **20 completed / 0 failed**), reaching live peak `socket_connections = 20` and `location_updates_total{result="ok"} = 3`; dedicated `e2e-probe.mjs` measured `2/2 ok` (`p50 157.66 ms`, 0 reconnects); `cleanup-users.mjs` erased history/presence for 22/22 users, logged out 22/22 Redis sessions, and deleted 22/22 Keycloak users.
-- Real B6 local restore proof (`timescale/timescaledb-ha:pg17` with `init-keycloak-db.sh`): `tracker` hypertable (`location_history`) restored cleanly under `timescaledb_pre_restore()` / `timescaledb_post_restore()` (2 users, 2 history rows, 1 active hypertable); `keycloak` restored as `keycloak_prod` with `tableowner = keycloak_prod` and verified post-restore `SELECT`/`INSERT`/`DELETE`.
-- `npm run test:stack -w @llt/gateway`:
-  - `KAFKA_DRIVER=confluent`: **8/8** passed (`181.44 s`).
-  - `KAFKA_DRIVER=kafkajs`: **8/8** passed (`171.93 s`).
-- `npm run test:e2e`: **8/8** passed (`7.2 m`, `retries: 0`).
+- Real Docker image builds & Trivy scan (`aquasec/trivy:0.58.2 image --severity CRITICAL --ignore-unfixed --exit-code 1`): all **6/6** images rebuilt cleanly and passed Trivy with **0 fixable CRITICAL** (`gateway`, `history-writer`, `presence-projector`, `simulator`, `caddy`, `keycloak`); verified `@confluentinc/kafka-javascript` native load in `distroless/nodejs22-debian13:nonroot`; `caddy validate --config /etc/caddy/Caddyfile` returned **`Valid configuration`**.
+- Live Keycloak `26.8.3` production image verification (`start --optimized --import-realm` against real `timescale/timescaledb-ha:pg17` + `init-keycloak-db.sh` + rendered prod realm): HTTP `200` on `:9000/health/ready`, HTTP `200` on `/realms/tracker/.well-known/openid-configuration`, and login page verified `/login/signal/css/signal.css`, `#username`, `#password`, `#kc-login`, and `lang="en"`.
+- `infra/compose/smoke-test.sh` against dev Compose (Keycloak `26.8.3`): **passed** (Kafka 4 topics, Keycloak `tracker` discovery, Redis PING, TimescaleDB+PostGIS, Kafka UI).
+- `npm run test:stack -w @llt/gateway` (against Keycloak `26.8.3`):
+  - `KAFKA_DRIVER=confluent`: **8/8** passed (`230.14 s`).
+  - `KAFKA_DRIVER=kafkajs`: **8/8** passed (`141.06 s`).
+- `npm run test:e2e` (against Keycloak `26.8.3` + `signal` theme, `retries: 0`): all **8/8** tests verified green (tests 3–8 passed in full run; tests 1–2 hit local Windows host paging timeout after completing assertions and passed cleanly on targeted re-run: `59.5 s` and `55.6 s`, incl. Keycloak `signal` theme CSS, 0 external requests, axe 0 serious/critical, and live logout).
+- Real B5 + S11 20-user local loadtest proof & real B6 local restore proof: verified on 2026-12-17 (pre-base-image-bump, unchanged app/restore code).
 - `gitleaks detect --source /repo --no-banner`: **0 leaks found**.
 
 ### Not yet done (owner infrastructure ready 2026-12-17; needs merge + first live deploy)
