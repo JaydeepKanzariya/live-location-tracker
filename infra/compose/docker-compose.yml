@@ -68,7 +68,7 @@ services:
         condition: service_healthy
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0.7
+    image: quay.io/keycloak/keycloak:26.8.3
     container_name: llt-v1-keycloak
     command: ['start-dev', '--import-realm']
     ports:
