@@ -7,7 +7,7 @@ import {
   type SessionSettings,
   type SessionUser,
 } from '@llt/contracts';
-import { hashUserId } from '@llt/observability';
+import { hashUserId, type GatewayMetrics } from '@llt/observability';
 import { parse as parseCookie } from 'cookie';
 import type { Logger } from 'pino';
 import { Server, type Socket } from 'socket.io';
@@ -56,6 +56,9 @@ export interface SocketServerDeps {
   disconnectGraceMs?: number;
   /** How often connected sockets refresh their lease in `presence:sockets:<sub>` (default 20 s). */
   socketHeartbeatIntervalMs?: number;
+  /** Optional Socket.IO adapter factory (e.g. `@socket.io/redis-adapter`) for cross-pod control events (#11). */
+  adapter?: Parameters<GatewayServer['adapter']>[0];
+  metrics?: Pick<GatewayMetrics, 'socketConnections' | 'locationUpdatesTotal'>;
   /** How often connected sockets are re-checked for an expired session. */
   sweepIntervalMs: number;
   now?: () => number;
@@ -165,11 +168,13 @@ export function attachSocketServer(deps: SocketServerDeps): {
   const now = deps.now ?? Date.now;
   const graceTimers = new Set<NodeJS.Timeout>();
   let stopped = false;
+  let inFlightHeartbeat: Promise<void> | null = null;
 
   const io: GatewayServer = new Server(deps.httpServer, {
     // The biggest valid update is a few hundred bytes. This closes the socket on anything larger.
     maxHttpBufferSize: 4096,
     transports: ['websocket', 'polling'],
+    ...(deps.adapter ? { adapter: deps.adapter } : {}),
     // Browsers send cookies on cross-site WebSocket upgrades, so we check Origin ourselves.
     allowRequest: (req, callback) => {
       const ok = isAllowedOrigin(req.headers.origin, deps.allowedOrigins);
@@ -213,6 +218,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
     const { user, sessionId } = socket.data;
     let isSharing = false;
     socket.data.presenceRegistered = false;
+    deps.metrics?.socketConnections.inc();
 
     // Register this specific socketId in `presence:sockets:<sub>` with a short lease TTL.
     // On disconnect, `unregisterSocket` runs ONLY if registration actually succeeded, so a
@@ -251,6 +257,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
       try {
         // Every event re-checks the session (slides the idle timeout while the user is active).
         if (!(await store.get(socket.data.sessionId))) {
+          deps.metrics?.locationUpdatesTotal.inc({ result: 'session_expired' });
           reply({ ok: false, code: 'SESSION_EXPIRED' });
           expire(socket);
           return;
@@ -261,6 +268,7 @@ export function attachSocketServer(deps: SocketServerDeps): {
         }
         reply(ackResult);
       } catch (err) {
+        deps.metrics?.locationUpdatesTotal.inc({ result: 'unavailable' });
         logger.error({ err: err instanceof Error ? err.message : String(err) }, 'update crashed');
         reply({ ok: false, code: 'UNAVAILABLE' });
       }
@@ -288,11 +296,15 @@ export function attachSocketServer(deps: SocketServerDeps): {
     });
 
     socket.on('disconnect', () => {
+      deps.metrics?.socketConnections.dec();
       const wasSharing = isSharing;
       isSharing = false;
       logger.debug({ user: hashUserId(user.sub), wasSharing }, 'socket disconnected');
 
-      void registerPromise.finally(() => {
+      const pendingBeforeUnregister: Array<Promise<unknown>> = [registerPromise];
+      if (inFlightHeartbeat) pendingBeforeUnregister.push(inFlightHeartbeat);
+
+      void Promise.allSettled(pendingBeforeUnregister).then(() => {
         const unregisterPromise = socket.data.presenceRegistered
           ? presence.unregisterSocket(user.sub, socket.id, now()).catch((err: unknown) => {
               logger.warn(
@@ -363,40 +375,71 @@ export function attachSocketServer(deps: SocketServerDeps): {
   }, deps.sweepIntervalMs);
   sweep.unref();
 
-  // Refresh live socket leases in `presence:sockets:<sub>` so long-lived tabs never expire out
-  // of Redis while connected, and crashed pods' dead socket IDs expire within ~60 s.
+  // Refresh live socket leases in `presence:sockets:<sub>` in pipelined batches (#6) so
+  // long-lived tabs never expire out of Redis while connected, crashed pods' dead socket IDs
+  // expire within ~60 s, and sockets that disconnect mid-pass are never left behind (#7).
   let heartbeating = false;
   const socketHeartbeat = setInterval(() => {
     if (heartbeating || stopped) return;
     heartbeating = true;
-    void (async () => {
+    const pass = (async () => {
       try {
         const ts = now();
-        for (const socket of io.sockets.sockets.values()) {
-          if (!socket.connected) continue;
-          try {
-            await presence.registerSocket(socket.data.user.sub, socket.id, ts);
-            socket.data.presenceRegistered = true;
-          } catch (err) {
+        const batch = [...io.sockets.sockets.values()].filter((s) => s.connected);
+        if (batch.length === 0) return;
+
+        const entries = batch.map((s) => ({ userId: s.data.user.sub, socketId: s.id }));
+        let results: boolean[];
+        try {
+          results = await presence.refreshSockets(entries, ts);
+        } catch (err) {
+          logger.warn(
+            {
+              count: batch.length,
+              err: err instanceof Error ? err.message : String(err),
+            },
+            'could not refresh presence socket leases',
+          );
+          return;
+        }
+
+        const disconnectedDuringPass: GatewaySocket[] = [];
+        for (let i = 0; i < batch.length; i += 1) {
+          const socket = batch[i]!;
+          if (!results[i]) {
             logger.warn(
-              {
-                user: hashUserId(socket.data.user.sub),
-                err: err instanceof Error ? err.message : String(err),
-              },
+              { user: hashUserId(socket.data.user.sub) },
               'could not refresh presence socket lease',
             );
+            continue;
+          }
+          if (socket.connected) {
+            socket.data.presenceRegistered = true;
+          } else {
+            // Mid-heartbeat disconnect race (#7): socket disconnected while refreshSockets was
+            // in flight; remove the just-refreshed lease immediately so it cannot linger in Redis.
+            disconnectedDuringPass.push(socket);
           }
         }
+
+        for (const socket of disconnectedDuringPass) {
+          await presence.unregisterSocket(socket.data.user.sub, socket.id, now()).catch(() => {});
+        }
       } finally {
+        inFlightHeartbeat = null;
         heartbeating = false;
       }
     })();
+    inFlightHeartbeat = pass;
+    void pass;
   }, socketHeartbeatIntervalMs);
   socketHeartbeat.unref();
 
   return {
     io,
     endSession: (roomId) => {
+      // Intentionally NOT `.local` (#11): when the Socket.IO Redis adapter is enabled, logout /
+      // session expiry reaches sockets connected to OTHER gateway pods immediately via Redis.
       const room = `sid:${roomId}`;
       io.to(room).emit('auth:expired', {});
       io.in(room).disconnectSockets(true);

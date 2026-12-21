@@ -1,24 +1,52 @@
 import { GatewayEnvSchema, loadConfig } from '@llt/config';
 import { KafkaEventBus } from '@llt/kafka';
-import { createLogger } from '@llt/observability';
+import {
+  createGatewayMetrics,
+  createLogger,
+  shutdownOtelSdk,
+  startInternalObservabilityServer,
+  type InternalObservabilityServer,
+} from '@llt/observability';
 import { Redis } from 'ioredis';
 import pg from 'pg';
 import { buildGateway } from './app.js';
 import { OpenIdClientProvider } from './auth/oidc.js';
-import { GATEWAY_PG_POOL_DEFAULTS, PostgresGatewayDatabase } from './db/postgres.js';
+import {
+  GATEWAY_AUTH_PG_POOL_DEFAULTS,
+  GATEWAY_HISTORY_PG_POOL_DEFAULTS,
+  PostgresGatewayDatabase,
+} from './db/postgres.js';
 
 const config = loadConfig(GatewayEnvSchema);
 const logger = createLogger({ service: `gateway:${config.INSTANCE_ID}`, level: config.LOG_LEVEL });
+const metrics = createGatewayMetrics(`gateway:${config.INSTANCE_ID}`);
+
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error(
+    { err: reason instanceof Error ? reason.message : String(reason) },
+    'unhandled promise rejection in gateway',
+  );
+});
 
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
 redis.on('error', (err) => logger.error({ err: err.message }, 'redis error'));
 
-const pgPool = new pg.Pool({
+const authPgPool = new pg.Pool({
   connectionString: config.DATABASE_URL,
-  ...GATEWAY_PG_POOL_DEFAULTS,
+  ...GATEWAY_AUTH_PG_POOL_DEFAULTS,
+  max: config.GATEWAY_AUTH_PG_POOL_MAX,
 });
-pgPool.on('error', (err) => logger.warn({ err: err.message }, 'postgres pool error'));
-const db = new PostgresGatewayDatabase(pgPool);
+authPgPool.on('error', (err) => logger.warn({ err: err.message }, 'auth postgres pool error'));
+
+const historyPgPool = new pg.Pool({
+  connectionString: config.DATABASE_URL,
+  ...GATEWAY_HISTORY_PG_POOL_DEFAULTS,
+  max: config.GATEWAY_HISTORY_PG_POOL_MAX,
+});
+historyPgPool.on('error', (err) =>
+  logger.warn({ err: err.message }, 'history postgres pool error'),
+);
+const db = new PostgresGatewayDatabase(authPgPool, historyPgPool);
 
 const bus = new KafkaEventBus({
   brokers: config.KAFKA_BROKERS,
@@ -47,8 +75,17 @@ const oidc = new OpenIdClientProvider({
 });
 
 async function main(): Promise<void> {
+  let obsServer: InternalObservabilityServer | null = null;
+  if (config.METRICS_PORT > 0) {
+    obsServer = await startInternalObservabilityServer({
+      port: config.METRICS_PORT,
+      registry: metrics.registry,
+      logger,
+    });
+  }
+
   await bus.connect();
-  const gateway = await buildGateway({ config, redis, bus, oidc, db, logger });
+  const gateway = await buildGateway({ config, redis, bus, oidc, db, logger, metrics });
   const port = await gateway.start();
   logger.info({ port, instanceId: config.INSTANCE_ID }, 'gateway listening');
 
@@ -63,6 +100,8 @@ async function main(): Promise<void> {
       await bus.disconnect();
       await redis.quit();
       await db.close();
+      await obsServer?.close();
+      await shutdownOtelSdk();
     } catch (err) {
       // A failed shutdown must not look like a clean one to the orchestrator.
       exitCode = 1;

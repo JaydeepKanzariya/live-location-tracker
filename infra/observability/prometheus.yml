@@ -1,0 +1,55 @@
+# Prometheus scrape configuration (§5.6, §5.7)
+# Scrapes internal /metrics ports only; none of these endpoints are exposed via Caddy.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets:
+          - gateway-1:9464
+          - gateway-2:9464
+
+  - job_name: history-writer
+    static_configs:
+      - targets:
+          - history-writer:9465
+
+  - job_name: presence-projector
+    static_configs:
+      - targets:
+          - presence-projector-1:9466
+          - presence-projector-2:9466
+
+  - job_name: kafka-exporter
+    static_configs:
+      - targets:
+          - kafka-exporter:9308
+
+  - job_name: node-exporter
+    static_configs:
+      - targets:
+          - node-exporter:9100
+
+  - job_name: cadvisor
+    static_configs:
+      - targets:
+          - cadvisor:8080
+
+  - job_name: blackbox-tls
+    metrics_path: /probe
+    params:
+      module: [https_2xx]
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/tls-targets.yml
+        refresh_interval: 5m
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

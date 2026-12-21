@@ -20,6 +20,7 @@ export async function stubCartoTiles(context: BrowserContext): Promise<void> {
   };
   await context.route('**/*basemaps.cartocdn.com/**', fulfillEmptyTile);
   await context.route('**/*server.arcgisonline.com/**', fulfillEmptyTile);
+  await context.route('**/*static-map-tiles-api.arcgis.com/**', fulfillEmptyTile);
 }
 
 /**

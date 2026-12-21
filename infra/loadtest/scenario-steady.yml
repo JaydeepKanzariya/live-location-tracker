@@ -1,0 +1,66 @@
+# Steady-state 1,000-socket load test (§5.9, B5):
+# - Feeds pre-minted real OIDC session cookies via `config.payload` (`sessions.csv`).
+# - Places `socketio:` on each scenario (NOT under `config:`) so Artillery does not evaluate
+#   `{{ cookie }}` at config-load time before CSV rows are bound to VUs, and sets `forceNew: true`
+#   so every VU opens its own WebSocket connection instead of multiplexing onto one Manager.
+# - Ramps 1,000 VUs over 100 s (`arrivalCount: 1000`); each VU stays connected for 705 s so
+#   all 1,000 sockets are concurrently connected for 605 s (> 10 full minutes).
+# - Weighted 1:9 scenarios: ~10% sharers (~100 users, ~33 updates/s at 3 s interval) and
+#   ~90% viewers (~900 users receiving `location:batch`).
+#
+# Usage (from a separate load-generator machine):
+#   APP_BASE_URL=https://app.example.com npm run steady
+
+config:
+  target: '{{ $processEnvironment.APP_BASE_URL }}'
+  processor: './processor.cjs'
+  payload:
+    path: './sessions.csv'
+    order: sequence
+    skipHeader: true
+    fields:
+      - username
+      - cookie
+  phases:
+    - name: ramp-to-1k-then-hold-10m
+      duration: 100
+      arrivalCount: 1000
+
+scenarios:
+  - name: sharer-user
+    weight: 1
+    engine: socketio
+    socketio:
+      forceNew: true
+      transports: ['websocket']
+      extraHeaders:
+        origin: '{{ $processEnvironment.APP_BASE_URL }}'
+        cookie: '{{ cookie }}'
+    flow:
+      - loop:
+          - function: nextLocationPayload
+          - emit:
+              channel: 'location:update'
+              data:
+                eventId: '{{ eventId }}'
+                lat: '{{ lat }}'
+                lng: '{{ lng }}'
+                accuracyM: 8
+                headingDeg: 90
+                speedMps: 1.5
+                occurredAt: '{{ occurredAt }}'
+                source: 'simulated'
+          - think: 3
+        count: 235
+
+  - name: viewer-user
+    weight: 9
+    engine: socketio
+    socketio:
+      forceNew: true
+      transports: ['websocket']
+      extraHeaders:
+        origin: '{{ $processEnvironment.APP_BASE_URL }}'
+        cookie: '{{ cookie }}'
+    flow:
+      - think: 705

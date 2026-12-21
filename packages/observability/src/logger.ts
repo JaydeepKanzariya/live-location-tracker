@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import pino, { type DestinationStream, type Logger, type LoggerOptions } from 'pino';
+import { getActiveSpanId, getActiveTraceId } from './otel.js';
 
 const COORDINATE_KEYS = ['lat', 'lng', 'position'];
 const SECRET_KEYS = ['password', 'secret', 'accessToken', 'refreshToken', 'idToken'];
@@ -30,6 +31,13 @@ export function createLogger(options: CreateLoggerOptions): Logger {
   const pinoOptions: LoggerOptions = {
     level: options.level ?? process.env['LOG_LEVEL'] ?? 'info',
     base: { service: options.service },
+    // Inject active OpenTelemetry `trace_id` and `span_id` so Grafana Loki logs correlate with Tempo traces.
+    mixin() {
+      const traceId = getActiveTraceId();
+      if (!traceId) return {};
+      const spanId = getActiveSpanId();
+      return spanId ? { trace_id: traceId, span_id: spanId } : { trace_id: traceId };
+    },
     redact: {
       paths: DEFAULT_REDACT_PATHS,
       censor: '[REDACTED]',
@@ -41,7 +49,7 @@ export function createLogger(options: CreateLoggerOptions): Logger {
 }
 
 /**
- * One-way short hash of OIDC sub for correlating logs without logging raw user identifiers.
+ * One-way short hash of OIDC sub for correlating logs and traces without logging raw user identifiers.
  */
 export function hashUserId(userId: string): string {
   return createHash('sha256').update(userId).digest('hex').slice(0, 12);

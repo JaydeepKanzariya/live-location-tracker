@@ -2,6 +2,7 @@
 
 interface ImportMetaEnv {
   readonly VITE_ENABLE_SIMULATOR?: string;
+  readonly VITE_ARCGIS_API_KEY?: string;
 }
 
 interface ImportMeta {

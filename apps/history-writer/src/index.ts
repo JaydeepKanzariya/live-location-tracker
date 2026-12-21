@@ -1,6 +1,12 @@
 import { HistoryWriterEnvSchema, loadConfig } from '@llt/config';
 import { KafkaEventBus } from '@llt/kafka';
-import { createLogger } from '@llt/observability';
+import {
+  createHistoryWriterMetrics,
+  createLogger,
+  shutdownOtelSdk,
+  startInternalObservabilityServer,
+  type InternalObservabilityServer,
+} from '@llt/observability';
 import pg from 'pg';
 import { buildHistoryWriterPoolConfig } from './db/pool.js';
 import { PostgresHistoryRepository } from './repository.js';
@@ -18,6 +24,14 @@ import { HistoryWriter } from './writer.js';
  */
 const config = loadConfig(HistoryWriterEnvSchema);
 const logger = createLogger({ service: 'history-writer', level: config.LOG_LEVEL });
+const metrics = createHistoryWriterMetrics('history-writer');
+
+process.on('unhandledRejection', (reason: unknown) => {
+  logger.error(
+    { err: reason instanceof Error ? reason.message : String(reason) },
+    'unhandled promise rejection in history-writer',
+  );
+});
 
 const pool = new pg.Pool(buildHistoryWriterPoolConfig(config));
 pool.on('error', (err) => logger.error({ err: err.message }, 'postgres pool error'));
@@ -50,13 +64,24 @@ const writer = new HistoryWriter({
     minIntervalMs: config.HISTORY_MIN_INTERVAL_MS,
   },
   logger,
+  metrics,
 });
 
 async function main(): Promise<void> {
+  let stopping = false;
+  let obsServer: InternalObservabilityServer | null = null;
+  if (config.METRICS_PORT > 0) {
+    obsServer = await startInternalObservabilityServer({
+      port: config.METRICS_PORT,
+      registry: metrics.registry,
+      logger,
+      isHealthy: () => !stopping,
+    });
+  }
+
   await bus.connect();
   await writer.start();
 
-  let stopping = false;
   const shutdown = async (signal: string) => {
     if (stopping) return;
     stopping = true;
@@ -66,6 +91,8 @@ async function main(): Promise<void> {
       await writer.stop();
       await bus.disconnect();
       await pool.end();
+      await obsServer?.close();
+      await shutdownOtelSdk();
     } catch (err) {
       exitCode = 1;
       logger.error({ err: err instanceof Error ? err.message : String(err) }, 'shutdown failed');

@@ -1,4 +1,4 @@
-import { hashUserId } from '@llt/observability';
+import { hashUserId, type GatewayMetrics } from '@llt/observability';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Logger } from 'pino';
 import { encryptSecret } from '../crypto.js';
@@ -33,6 +33,7 @@ export interface AuthRoutesDeps {
   encryptionKey: string;
   /** Optional Redis-backed HTTP rate limit applied via `@fastify/rate-limit`. */
   rateLimit?: RouteRateLimit;
+  metrics?: Pick<GatewayMetrics, 'authCallbacksTotal'>;
   /** Called after logout so the socket layer can tell that session's sockets and close them. */
   onSessionEnded: (roomId: string) => void;
 }
@@ -116,6 +117,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     ipRateLimitConfig,
     async (request: FastifyRequest, reply: FastifyReply) => {
       const fail = (reason: string) => {
+        deps.metrics?.authCallbacksTotal.inc({
+          result: reason === 'login_expired' ? 'expired' : 'failed',
+        });
         reply.clearCookie(cookieNames.loginState, baseCookie);
         return reply.redirect(`/?error=${reason}`);
       };
@@ -182,6 +186,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
           ...baseCookie,
           maxAge: Math.floor(deps.sessionMaxAgeMs / 1000),
         });
+        deps.metrics?.authCallbacksTotal.inc({ result: 'ok' });
         logger.info({ user: hashUserId(result.user.sub) }, 'user logged in');
         return reply.redirect(pending.returnTo);
       } catch (err) {

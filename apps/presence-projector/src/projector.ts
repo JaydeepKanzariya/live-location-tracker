@@ -9,6 +9,13 @@ import {
   type UserLastLocation,
 } from '@llt/contracts';
 import type { BatchContext, ConsumedMessage, ConsumerHandle, EventBus } from '@llt/kafka';
+import {
+  extractSpanLinks,
+  getTracer,
+  SpanKind,
+  SpanStatusCode,
+  type PresenceProjectorMetrics,
+} from '@llt/observability';
 import type { Logger } from 'pino';
 import type { PresenceProjectionStore } from './presence-store.js';
 
@@ -24,14 +31,21 @@ export interface PresenceProjectorOptions {
   dlqTopic?: string;
   staleAfterMs: number;
   sweepIntervalMs: number;
+  /** Leader lease TTL (ms) for multi-replica stale sweeps (#8). */
+  sweepLockTtlMs?: number;
+  /** Stable/unique replica identifier for the stale-sweep leader lock (#8). */
+  leaderId?: string;
   userTtlSec: number;
   logger: Logger;
+  metrics?: PresenceProjectorMetrics;
   now?: () => number;
   newId?: () => string;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
+
+const getProjectorTracer = () => getTracer('@llt/presence-projector');
 
 function toPresenceEntry(event: LocationUpdatedEvent, msg: ConsumedMessage): PresenceEntry {
   return {
@@ -73,7 +87,10 @@ export class PresenceProjector {
   private consumer: ConsumerHandle | undefined;
   private sweepTimer: NodeJS.Timeout | undefined;
   private sweeping = false;
+  private inFlightSweep: Promise<number> | null = null;
   private stopped = false;
+  private readonly leaderId: string;
+  private readonly sweepLockTtlMs: number;
 
   eventsConsumedTotal = 0;
   eventsInvalidTotal = 0;
@@ -81,7 +98,10 @@ export class PresenceProjector {
   skippedOutOfOrder = 0;
   staleUsersEmitted = 0;
 
-  constructor(private readonly options: PresenceProjectorOptions) {}
+  constructor(private readonly options: PresenceProjectorOptions) {
+    this.leaderId = options.leaderId ?? crypto.randomUUID();
+    this.sweepLockTtlMs = options.sweepLockTtlMs ?? Math.max(options.sweepIntervalMs * 3, 15_000);
+  }
 
   async start(): Promise<void> {
     this.stopped = false;
@@ -106,6 +126,38 @@ export class PresenceProjector {
   async handleBatch(batch: BatchContext): Promise<void> {
     if (this.stopped || batch.messages.length === 0) return;
 
+    const links = extractSpanLinks(batch.messages);
+    return getProjectorTracer().startActiveSpan(
+      'kafka.consume',
+      {
+        kind: SpanKind.CONSUMER,
+        links,
+        attributes: {
+          'messaging.system': 'kafka',
+          'messaging.destination.name': batch.topic,
+          'messaging.operation.type': 'receive',
+          'messaging.consumer.group.name': this.options.groupId,
+          'messaging.destination.partition.id': String(batch.partition),
+          'messaging.batch.message_count': batch.messages.length,
+        },
+      },
+      async (batchSpan) => {
+        try {
+          await this.handleBatchInner(batch);
+        } catch (err) {
+          batchSpan.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: 'batch_error',
+          });
+          throw err;
+        } finally {
+          batchSpan.end();
+        }
+      },
+    );
+  }
+
+  private async handleBatchInner(batch: BatchContext): Promise<void> {
     const lastMessage = batch.messages[batch.messages.length - 1];
     if (!lastMessage) return;
 
@@ -168,12 +220,14 @@ export class PresenceProjector {
 
   private async processMessage(msg: ConsumedMessage): Promise<void> {
     this.eventsConsumedTotal += 1;
+    this.options.metrics?.eventsConsumedTotal.inc({ group: this.options.groupId });
     if (msg.value === null) return; // tombstone
 
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(msg.value);
     } catch (err) {
+      this.options.metrics?.eventsInvalidTotal.inc({ reason: 'invalid_json' });
       await this.sendToDlq(msg, err instanceof Error ? err.message : 'invalid JSON');
       return;
     }
@@ -181,6 +235,7 @@ export class PresenceProjector {
     if (msg.topic === this.options.locationTopic) {
       const validated = LocationUpdatedEventSchema.safeParse(parsedJson);
       if (!validated.success) {
+        this.options.metrics?.eventsInvalidTotal.inc({ reason: 'schema_invalid' });
         await this.sendToDlq(msg, validated.error.message);
         return;
       }
@@ -191,6 +246,7 @@ export class PresenceProjector {
     if (msg.topic === this.options.presenceTopic) {
       const validated = PresenceEventSchema.safeParse(parsedJson);
       if (!validated.success) {
+        this.options.metrics?.eventsInvalidTotal.inc({ reason: 'schema_invalid' });
         await this.sendToDlq(msg, validated.error.message);
         return;
       }
@@ -213,7 +269,29 @@ export class PresenceProjector {
     }
 
     const entry = toPresenceEntry(event, msg);
-    const applied = await this.options.store.upsertLocation(entry, this.options.userTtlSec);
+    const applied = await getProjectorTracer().startActiveSpan(
+      'redis.geoadd',
+      {
+        kind: SpanKind.CLIENT,
+        attributes: {
+          'db.system.name': 'redis',
+          'db.operation.name': 'GEOADD',
+        },
+      },
+      async (span) => {
+        try {
+          return await this.options.store.upsertLocation(entry, this.options.userTtlSec);
+        } catch (err) {
+          span.setStatus({
+            code: SpanStatusCode.ERROR,
+            message: 'redis_geoadd_error',
+          });
+          throw err;
+        } finally {
+          span.end();
+        }
+      },
+    );
     if (!applied) {
       this.skippedOutOfOrder += 1;
       return;
@@ -236,16 +314,44 @@ export class PresenceProjector {
   async sweepStale(): Promise<number> {
     if (this.sweeping || this.stopped) return 0;
     this.sweeping = true;
+    const run = this.runSweepStale();
+    this.inFlightSweep = run;
+    try {
+      return await run;
+    } finally {
+      this.inFlightSweep = null;
+      this.sweeping = false;
+    }
+  }
+
+  private async runSweepStale(): Promise<number> {
     const now = this.options.now ?? Date.now;
     const newId = this.options.newId ?? (() => crypto.randomUUID());
 
     try {
+      const acquired = await this.options.store.acquireSweepLock(
+        this.leaderId,
+        this.sweepLockTtlMs,
+      );
+      if (!acquired) return 0;
+
       const currentNow = now();
+      let lastLockRenewAt = currentNow;
       const cutoff = currentNow - this.options.staleAfterMs;
       const staleUsers = await this.options.store.findStaleUsers(cutoff);
       let emittedThisSweep = 0;
 
       for (const stale of staleUsers) {
+        if (this.stopped) break;
+        const loopNow = now();
+        if (loopNow - lastLockRenewAt >= Math.floor(this.sweepLockTtlMs / 2)) {
+          const renewed = await this.options.store.acquireSweepLock(
+            this.leaderId,
+            this.sweepLockTtlMs,
+          );
+          if (!renewed) break;
+          lastLockRenewAt = loopNow;
+        }
         try {
           const staleEvent = PresenceStaleEventSchema.parse({
             schemaVersion: 1,
@@ -270,6 +376,7 @@ export class PresenceProjector {
           });
           await this.options.store.removeIfNotNewer(stale.userId, stale.lastSeenAt);
           this.staleUsersEmitted += 1;
+          this.options.metrics?.staleUsersEmittedTotal.inc();
           emittedThisSweep += 1;
         } catch (userErr) {
           this.options.logger.error(
@@ -285,13 +392,12 @@ export class PresenceProjector {
         'presence stale sweep failed',
       );
       return 0;
-    } finally {
-      this.sweeping = false;
     }
   }
 
   private async sendToDlq(msg: ConsumedMessage, errorMessage: string): Promise<void> {
     this.eventsInvalidTotal += 1;
+    this.options.metrics?.dlqRecordsTotal.inc({ group: this.options.groupId });
     this.options.logger.warn(
       { topic: msg.topic, partition: msg.partition, offset: msg.offset },
       'poison record routed to DLQ by presence-projector',
@@ -311,6 +417,10 @@ export class PresenceProjector {
   async stop(): Promise<void> {
     this.stopped = true;
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.inFlightSweep) {
+      await this.inFlightSweep.catch(() => undefined);
+    }
+    await this.options.store.releaseSweepLock(this.leaderId).catch(() => undefined);
     await this.consumer?.stop();
   }
 }

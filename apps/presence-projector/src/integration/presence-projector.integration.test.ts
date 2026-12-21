@@ -327,4 +327,93 @@ describe('presence-projector integration (real Redis)', () => {
 
     await projector.stop();
   });
+
+  it('[#8] real Redis: two presence-projector replicas emit exactly one presence.stale per user and transfer lock on stop', async () => {
+    let clock = BASE_NOW;
+    const bus = new InMemoryEventBus(1);
+    await bus.connect();
+    const store1 = new RedisPresenceProjectionStore(redis);
+    const store2 = new RedisPresenceProjectionStore(redis);
+
+    const p1 = new PresenceProjector({
+      bus,
+      store: store1,
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      sweepLockTtlMs: 15_000,
+      leaderId: 'projector-1',
+      userTtlSec: 120,
+      logger: createLogger({ service: 'test-p1', level: 'silent' }),
+      now: () => clock,
+    });
+    const p2 = new PresenceProjector({
+      bus,
+      store: store2,
+      locationTopic: TOPIC_NAMES.LOCATION_UPDATES,
+      presenceTopic: TOPIC_NAMES.PRESENCE_EVENTS,
+      lastLocationTopic: TOPIC_NAMES.USER_LAST_LOCATION,
+      groupId: 'presence-projector',
+      staleAfterMs: 30_000,
+      sweepIntervalMs: 60_000,
+      sweepLockTtlMs: 15_000,
+      leaderId: 'projector-2',
+      userTtlSec: 120,
+      logger: createLogger({ service: 'test-p2', level: 'silent' }),
+      now: () => clock,
+    });
+
+    await store1.upsertLocation(
+      {
+        userId: 'alice-sub',
+        displayName: 'Alice Rider',
+        lat: 23.0225,
+        lng: 72.5714,
+        accuracyM: 9,
+        headingDeg: 180,
+        speedMps: 3.5,
+        occurredAt: BASE_NOW - 30,
+        receivedAt: BASE_NOW,
+        eventId: crypto.randomUUID(),
+        source: 'gps',
+      },
+      120,
+    );
+
+    clock = BASE_NOW + 35_000;
+    const [emitted1, emitted2] = await Promise.all([p1.sweepStale(), p2.sweepStale()]);
+    expect(emitted1 + emitted2).toBe(1);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.PRESENCE_EVENTS)).toHaveLength(1);
+    expect(await redis.get(PRESENCE_KEYS.SWEEP_LOCK)).toMatch(/^projector-[12]$/);
+
+    // Stopping the lock holder releases the Redis lock immediately so the other replica sweeps.
+    const leader = emitted1 === 1 ? p1 : p2;
+    const standby = emitted1 === 1 ? p2 : p1;
+    await leader.stop();
+    expect(await redis.get(PRESENCE_KEYS.SWEEP_LOCK)).toBeNull();
+
+    await store2.upsertLocation(
+      {
+        userId: 'bob-sub',
+        displayName: 'Bob Customer',
+        lat: 23.03,
+        lng: 72.58,
+        accuracyM: 9,
+        headingDeg: 90,
+        speedMps: 2.0,
+        occurredAt: clock - 30,
+        receivedAt: clock,
+        eventId: crypto.randomUUID(),
+        source: 'gps',
+      },
+      120,
+    );
+    clock += 35_000;
+    expect(await standby.sweepStale()).toBe(1);
+    expect(bus.getPublishedRecords(TOPIC_NAMES.PRESENCE_EVENTS)).toHaveLength(2);
+    await standby.stop();
+  });
 });

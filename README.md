@@ -18,10 +18,10 @@ Real-time location sharing. Signed-in users share their position from the browse
 
 This repository holds two versions side by side:
 
-| Version                       | Where                                                             | State                                                                                                                          | Run it                                        |
-| ----------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------- |
-| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.            | [Setup](#setup)                               |
-| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–3 (foundations, auth + gateway, pipelines, frontend) are merged; Phase 4 (production-grade) is next. | [v1 development](#v1-development-in-progress) |
+| Version                       | Where                                                             | State                                                                                                                                                                                               | Run it                                        |
+| ----------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.                                                                                 | [Setup](#setup)                               |
+| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–3.2 (foundations, auth + gateway, pipelines, frontend, UI polish) are merged; Phase 4 (production-grade) is built and reviewed, awaiting merge and the first live deploy. | [v1 development](#v1-development-in-progress) |
 
 - Plan: [`docs/plan/`](docs/plan/00-overview.md) (all of it in one file: [`docs/PLAN-COMPLETE.md`](docs/PLAN-COMPLETE.md))
 - Visual design rules: [`DESIGN.md`](DESIGN.md)
@@ -378,14 +378,15 @@ Kafka is the hard part to host. Options:
 
 v1 rebuilds the same system as a TypeScript monorepo with production-grade pieces: Fastify, Redis-backed sessions and presence, TimescaleDB + PostGIS history, a React + Leaflet frontend, OpenTelemetry and full test levels. The plan is in [`docs/plan/`](docs/plan/00-overview.md) and progress in [`docs/STATUS.md`](docs/STATUS.md).
 
-| Phase                | Scope                                                                           | State                                                     |
-| -------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 0 · Foundations      | workspace, shared packages, Compose infra, CI                                   | **Done** (PR #0 / `6787cb6`; CI green)                    |
-| 1 · Auth + gateway   | OIDC BFF, Socket.IO auth, validation, dedupe, rate limit, producer, broadcaster | **Done** (PR #1 / `68b83c1`; CI green)                    |
-| 2 · Pipelines        | history-writer, presence-projector, DLQ, history API, hardening                 | **Done** (PR #2 / `ab3ce63`; hardening PR #3 / `b7705f0`) |
-| 3 · Frontend         | React + Vite + Leaflet, the "Signal" design                                     | **Done** (PR #4 / `ebdc20f`)                              |
-| 4 · Production-grade | tracing, dashboards, Docker images, HTTPS deploy, load test                     | Planned                                                   |
-| 5 · Ship             | final README, demo                                                              | Planned                                                   |
+| Phase                 | Scope                                                                           | State                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0 · Foundations       | workspace, shared packages, Compose infra, CI                                   | **Done** (PR #0 / `6787cb6`; CI green)                                                                                                         |
+| 1 · Auth + gateway    | OIDC BFF, Socket.IO auth, validation, dedupe, rate limit, producer, broadcaster | **Done** (PR #1 / `68b83c1`; CI green)                                                                                                         |
+| 2 · Pipelines         | history-writer, presence-projector, DLQ, history API, hardening                 | **Done** (PR #2 / `ab3ce63`; hardening PR #3 / `b7705f0`)                                                                                      |
+| 3 · Frontend          | React + Vite + Leaflet, the "Signal" design                                     | **Done** (PR #4 / `ebdc20f`)                                                                                                                   |
+| 3.1 / 3.2 · UI polish | login page, heartbeat worker, Keycloak theme, history playback                  | **Done** (PR #6 / `4365eae`; PRs #12, #13 / `f75b2d7`)                                                                                         |
+| 4 · Production-grade  | tracing, dashboards, Docker images, HTTPS deploy, load test                     | **Built and reviewed** on `phase-4/production`; live deploy pending ([`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/RUNBOOK.md`](docs/RUNBOOK.md)) |
+| 5 · Ship              | final README, demo                                                              | Planned                                                                                                                                        |
 
 **Commands** (npm workspaces + Turborepo; Node ≥ 22.9):
 
@@ -420,7 +421,11 @@ npm run dev -w @llt/web                 # open http://localhost:5173
 
 In dev, Vite serves the app on `:5173` and proxies `/auth`, `/api` and `/socket.io` to the gateway on `:3000`, so the browser sees a single origin and the HttpOnly session cookie stays first-party. Sign in as `alice` / `alice` in one window and `bob` / `bob` in an incognito window, then switch on **Share live location** in each.
 
-CI (`.github/workflows/ci.yml`) runs format check, lint, typecheck, build, v1 unit tests, prototype safety-net tests, gitleaks secret scanning, all three Testcontainers integration suites, Drizzle migrations, the full-stack Compose suite (`test:stack` on `confluent`), and the infrastructure smoke test on every push and PR to `main`. The Playwright suite (`test:e2e`) is run locally and is not in CI yet.
+Basemap tiles: to use ArcGIS Static Basemap Tiles locally, put `VITE_ARCGIS_API_KEY=<key>` in the gitignored `apps/web/.env.local`. Without it the app falls back to the legacy Esri tiles. In production the key comes from `ARCGIS_API_KEY` in `.env.production` and is served at runtime by Caddy, never baked into an image.
+
+On Windows, `npm run v1:dev` (turbo) can hang silently without starting the gateway. Use the one-terminal-per-app commands above instead.
+
+CI (`.github/workflows/ci.yml`) runs on every push and PR to `main`: format check, lint, typecheck, build, a production dependency audit, v1 unit tests, prototype safety-net tests, gitleaks secret scanning, all three Testcontainers integration suites, the full-stack Compose suite on both Kafka drivers (`confluent` and `kafkajs`), the Playwright e2e suite against the real stack, the infrastructure smoke test, and a Docker build + Trivy scan of every image. CodeQL runs in its own workflow. On `main` only, after every test and scan job passes, the images are pushed to GHCR, given an SBOM and signed with cosign. Production deploys run from the manual, approval-gated `deploy.yml` workflow.
 
 Key v1 rules (from [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md)):
 

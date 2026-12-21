@@ -66,11 +66,22 @@ end
 return count
 `;
 
+export interface SocketLeaseEntry {
+  userId: string;
+  socketId: string;
+}
+
 export interface GatewayPresenceStore {
   /** Reads all non-stale live users across the cluster for `presence:snapshot` on connect. */
   getSnapshot(nowMs: number, staleAfterMs: number): Promise<PresenceEntry[]>;
   /** Registers or refreshes a live socket member in `presence:sockets:<sub>` with expiry. */
   registerSocket(userId: string, socketId: string, nowMs?: number): Promise<number>;
+  /**
+   * Batches socket-lease heartbeat refreshes into Redis pipelines (#6) so thousands of sockets
+   * refresh in a handful of round trips instead of one RTT per socket.
+   * Returns a boolean per entry indicating whether that refresh succeeded.
+   */
+  refreshSockets(entries: ReadonlyArray<SocketLeaseEntry>, nowMs?: number): Promise<boolean[]>;
   /** Removes a specific socket member from `presence:sockets:<sub>` and returns active count. */
   unregisterSocket(userId: string, socketId: string, nowMs?: number): Promise<number>;
   /** Prunes expired socket members and returns the active socket count across all pods. */
@@ -153,6 +164,42 @@ export class RedisGatewayPresenceStore implements GatewayPresenceStore {
     return count;
   }
 
+  async refreshSockets(
+    entries: ReadonlyArray<SocketLeaseEntry>,
+    nowMs = Date.now(),
+  ): Promise<boolean[]> {
+    if (entries.length === 0) return [];
+    const CHUNK_SIZE = 200;
+    const ttlSec = Math.max(1, Math.ceil(this.socketsTtlMs / 1_000));
+    const expiresAt = String(nowMs + this.socketsTtlMs);
+    const nowStr = String(nowMs);
+    const ttlStr = String(ttlSec);
+    const ok = new Array<boolean>(entries.length).fill(false);
+
+    for (let offset = 0; offset < entries.length; offset += CHUNK_SIZE) {
+      const slice = entries.slice(offset, offset + CHUNK_SIZE);
+      const pipeline = this.redis.pipeline();
+      for (const entry of slice) {
+        pipeline.eval(
+          REGISTER_SOCKET_SCRIPT,
+          1,
+          `${PRESENCE_SOCKETS_PREFIX}${entry.userId}`,
+          entry.socketId,
+          nowStr,
+          expiresAt,
+          ttlStr,
+        );
+      }
+      const results = await pipeline.exec();
+      if (!results) continue;
+      for (let i = 0; i < results.length; i += 1) {
+        const pair = results[i];
+        ok[offset + i] = Boolean(pair && !pair[0]);
+      }
+    }
+    return ok;
+  }
+
   async unregisterSocket(userId: string, socketId: string, nowMs = Date.now()): Promise<number> {
     const key = `${PRESENCE_SOCKETS_PREFIX}${userId}`;
     const ttlSec = Math.max(1, Math.ceil(this.socketsTtlMs / 1_000));
@@ -229,6 +276,18 @@ export class InMemoryGatewayPresenceStore implements GatewayPresenceStore {
     members.set(socketId, nowMs + this.socketsTtlMs);
     this.socketsByUser.set(userId, members);
     return members.size;
+  }
+
+  async refreshSockets(
+    entries: ReadonlyArray<SocketLeaseEntry>,
+    nowMs = Date.now(),
+  ): Promise<boolean[]> {
+    const ok: boolean[] = [];
+    for (const entry of entries) {
+      await this.registerSocket(entry.userId, entry.socketId, nowMs);
+      ok.push(true);
+    }
+    return ok;
   }
 
   async unregisterSocket(userId: string, socketId: string, nowMs = Date.now()): Promise<number> {

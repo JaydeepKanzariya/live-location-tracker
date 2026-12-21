@@ -1,0 +1,57 @@
+# Short spike test (§5.9, B5): 0 -> 1,000 authenticated sockets in 60 s to exercise handshake
+# rate limits and Caddy sticky cookie + WebSocket upgrade throughput.
+#
+# Usage:
+#   APP_BASE_URL=https://app.example.com npm run spike
+
+config:
+  target: '{{ $processEnvironment.APP_BASE_URL }}'
+  processor: './processor.cjs'
+  payload:
+    path: './sessions.csv'
+    order: sequence
+    skipHeader: true
+    fields:
+      - username
+      - cookie
+  phases:
+    - name: spike-0-to-1k-in-60s
+      duration: 60
+      arrivalCount: 1000
+
+scenarios:
+  - name: spike-sharer
+    weight: 1
+    engine: socketio
+    socketio:
+      forceNew: true
+      transports: ['websocket']
+      extraHeaders:
+        origin: '{{ $processEnvironment.APP_BASE_URL }}'
+        cookie: '{{ cookie }}'
+    flow:
+      - function: nextLocationPayload
+      - emit:
+          channel: 'location:update'
+          data:
+            eventId: '{{ eventId }}'
+            lat: '{{ lat }}'
+            lng: '{{ lng }}'
+            accuracyM: 10
+            headingDeg: null
+            speedMps: null
+            occurredAt: '{{ occurredAt }}'
+            source: 'simulated'
+      - think: 60
+
+  - name: spike-viewer
+    weight: 9
+    engine: socketio
+    socketio:
+      forceNew: true
+      transports: ['websocket']
+      extraHeaders:
+        origin: '{{ $processEnvironment.APP_BASE_URL }}'
+        cookie: '{{ cookie }}'
+    flow:
+      - think: 60

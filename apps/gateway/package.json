@@ -20,6 +20,7 @@
     "@llt/contracts": "*",
     "@llt/kafka": "*",
     "@llt/observability": "*",
+    "@socket.io/redis-adapter": "^8.3.0",
     "cookie": "^1.0.0",
     "fastify": "^5.0.0",
     "ioredis": "^5.6.0",

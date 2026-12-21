@@ -10,6 +10,7 @@ import {
   type PublishRecord,
   type PublishResult,
   type SubscribeOptions,
+  type TopicPartitionRef,
 } from './event-bus.js';
 
 interface GroupSubscription {
@@ -18,6 +19,7 @@ interface GroupSubscription {
   topics: Set<string>;
   handler?: MessageHandler;
   batchHandler?: BatchHandler;
+  onPartitionsRevoked?: (partitions: ReadonlyArray<TopicPartitionRef>) => void | Promise<void>;
 }
 
 /**
@@ -107,6 +109,7 @@ export class InMemoryEventBus implements EventBus {
       groupId: options.groupId,
       topics: new Set(options.topics),
       handler,
+      ...(options.onPartitionsRevoked ? { onPartitionsRevoked: options.onPartitionsRevoked } : {}),
     });
     return {
       stop: async () => {
@@ -123,6 +126,7 @@ export class InMemoryEventBus implements EventBus {
       groupId: options.groupId,
       topics: new Set(options.topics),
       batchHandler: handler,
+      ...(options.onPartitionsRevoked ? { onPartitionsRevoked: options.onPartitionsRevoked } : {}),
     });
     return {
       stop: async () => {
@@ -147,6 +151,18 @@ export class InMemoryEventBus implements EventBus {
 
   getCommittedOffset(groupId: string, topic: string, partition: number): string | undefined {
     return this.committedOffsets.get(`${groupId}:${topic}:${partition}`);
+  }
+
+  /** Simulates a Kafka consumer-group rebalance revoking the listed partitions for a group (#9). */
+  async triggerPartitionsRevoked(
+    groupId: string,
+    partitions: ReadonlyArray<TopicPartitionRef>,
+  ): Promise<void> {
+    for (const sub of this.subscriptions) {
+      if (sub.groupId === groupId && sub.onPartitionsRevoked) {
+        await sub.onPartitionsRevoked(partitions);
+      }
+    }
   }
 
   private partitionForKey(key: string): number {

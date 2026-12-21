@@ -1,0 +1,13 @@
+apiVersion: 1
+
+providers:
+  - name: Live Location Tracker Dashboards
+    orgId: 1
+    folder: Live Location Tracker
+    type: file
+    disableDeletion: true
+    editable: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards
+      foldersFromFilesStructure: false
