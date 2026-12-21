@@ -212,6 +212,9 @@ services:
       NODE_ENV: production
       OTEL_SDK_DISABLED: 'true'
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@timescaledb:5432/${POSTGRES_DB}
+      # migrate.js loads HistoryWriterEnvSchema, which rejects the localhost Kafka default in production.
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_DRIVER: confluent
 
   history-writer:
     <<: *node-hardening
