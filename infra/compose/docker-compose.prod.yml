@@ -352,6 +352,9 @@ services:
     image: redis:7.4.2-alpine
     restart: unless-stopped
     mem_limit: 768m
+    # With `cap_drop: ALL`, root loses CAP_DAC_OVERRIDE and cannot write the redis-owned /data
+    # volume (AOF fails with "Permission denied"). Run as the image's own `redis` user instead.
+    user: redis
     read_only: true
     security_opt:
       - no-new-privileges:true
@@ -466,11 +469,7 @@ services:
     depends_on:
       tempo:
         condition: service_healthy
-    healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:13133/ >/dev/null 2>&1 || exit 1']
-      interval: 15s
-      timeout: 5s
-      retries: 5
+    # No healthcheck: this image ships no shell or wget, so an exec-based check can never pass.
 
   tempo:
     image: grafana/tempo:2.7.1
@@ -558,11 +557,7 @@ services:
     depends_on:
       loki:
         condition: service_healthy
-    healthcheck:
-      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:12345/-/ready >/dev/null 2>&1 || exit 1']
-      interval: 15s
-      timeout: 5s
-      retries: 5
+    # No healthcheck: this image ships no wget/curl, so an exec-based check can never pass.
 
   grafana:
     image: grafana/grafana:11.5.2
