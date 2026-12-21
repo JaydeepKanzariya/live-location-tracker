@@ -286,7 +286,7 @@ services:
   # Stateful Infrastructure (Kafka 4 KRaft, Redis 7, TimescaleDB+PostGIS, Keycloak 26)
   # ============================================================================
   kafka:
-    image: apache/kafka:4.1.0
+    image: apache/kafka:4.3.1
     restart: unless-stopped
     mem_limit: 2g
     security_opt:
@@ -326,7 +326,7 @@ services:
       start_period: 20s
 
   kafka-init:
-    image: apache/kafka:4.1.0
+    image: apache/kafka:4.3.1
     restart: 'no'
     mem_limit: 256m
     security_opt:
@@ -346,7 +346,7 @@ services:
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic location-updates.dlq --partitions 1 --replication-factor 1 --config retention.ms=1209600000
 
   redis:
-    image: redis:7.4.2-alpine
+    image: redis:8.12.2-alpine
     restart: unless-stopped
     mem_limit: 768m
     read_only: true
@@ -446,7 +446,7 @@ services:
   # Observability Stack (OTel Collector, Tempo, Prometheus, Loki, Alloy, Grafana, Exporters)
   # ============================================================================
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.119.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     restart: unless-stopped
     command: ['--config=/etc/otelcol-contrib/config.yaml']
     mem_limit: 384m
@@ -470,7 +470,7 @@ services:
       retries: 5
 
   tempo:
-    image: grafana/tempo:2.7.1
+    image: grafana/tempo:3.1.2
     restart: unless-stopped
     command: ['-config.file=/etc/tempo.yaml']
     mem_limit: 512m
@@ -491,7 +491,7 @@ services:
       retries: 10
 
   prometheus:
-    image: prom/prometheus:v3.2.1
+    image: prom/prometheus:v3.17.0
     restart: unless-stopped
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
@@ -519,7 +519,7 @@ services:
       retries: 5
 
   loki:
-    image: grafana/loki:3.4.2
+    image: grafana/loki:3.7.11
     restart: unless-stopped
     command: ['-config.file=/etc/loki/local-config.yaml']
     mem_limit: 512m
@@ -540,7 +540,7 @@ services:
       retries: 10
 
   alloy:
-    image: grafana/alloy:v1.7.1
+    image: grafana/alloy:v1.23.0
     restart: unless-stopped
     command: ['run', '/etc/alloy/config.alloy']
     mem_limit: 256m
@@ -562,7 +562,7 @@ services:
       retries: 5
 
   grafana:
-    image: grafana/grafana:11.5.2
+    image: grafana/grafana:13.4.0
     restart: unless-stopped
     mem_limit: 512m
     security_opt:
@@ -598,7 +598,7 @@ services:
       retries: 8
 
   kafka-exporter:
-    image: danielqsj/kafka-exporter:v1.8.0
+    image: danielqsj/kafka-exporter:v1.12.0
     restart: unless-stopped
     command: ['--kafka.server=kafka:29092']
     mem_limit: 128m
@@ -620,7 +620,7 @@ services:
       retries: 5
 
   node-exporter:
-    image: prom/node-exporter:v1.9.0
+    image: prom/node-exporter:v1.13.1
     restart: unless-stopped
     command:
       - '--path.rootfs=/host'
@@ -643,7 +643,7 @@ services:
       retries: 5
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.51.0
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
     restart: unless-stopped
     mem_limit: 256m
     read_only: true
@@ -664,7 +664,7 @@ services:
       retries: 5
 
   blackbox-exporter:
-    image: prom/blackbox-exporter:v0.25.0
+    image: prom/blackbox-exporter:v0.30.0
     restart: unless-stopped
     command: ['--config.file=/etc/blackbox_exporter/config.yml']
     mem_limit: 64m
