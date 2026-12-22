@@ -37,6 +37,8 @@ groups:
                   reducer: { type: last }
 
       # 2. History writer lag (plan 09 + §5.7 fire/resolve drill)
+      # Threshold tuned from the 1,000-socket load test (docs/LOAD-TEST.md): normal bursts reach
+      # ~25 records of lag, while a 2 min writer outage reached ~2,200. Alert above 200 for 1 min.
       - uid: llt-history-writer-lag
         title: History Writer Consumer Lag High
         condition: C
@@ -61,7 +63,7 @@ groups:
               type: threshold
               expression: A
               conditions:
-                - evaluator: { params: [10], type: gt }
+                - evaluator: { params: [200], type: gt }
                   operator: { type: and }
                   reducer: { type: last }
 
