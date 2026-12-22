@@ -95,6 +95,10 @@
 
 {$AUTH_DOMAIN} {
 	import common_security_headers
+	header {
+		# The Keycloak login and account pages need none of these browser features.
+		Permissions-Policy "geolocation=(), camera=(), microphone=(), payment=()"
+	}
 
 	# Block Keycloak admin console and master realm login publicly (reach via SSH tunnel only, A2 & S12).
 	@admin path /admin /admin/* /realms/master /realms/master/*
