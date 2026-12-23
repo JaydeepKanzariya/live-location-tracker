@@ -46,14 +46,14 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Container Memory Working Set (cAdvisor)",
+      "title": "Service Memory (resident set, per process)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(12, container_memory_working_set_bytes{name!=\"\"})",
-          "legendFormat": "{{name}}"
+          "expr": "topk(12, process_resident_memory_bytes{job!=\"cadvisor\"})",
+          "legendFormat": "{{instance}}"
         }
       ],
       "fieldConfig": { "defaults": { "unit": "bytes", "min": 0 }, "overrides": [] }
@@ -61,14 +61,14 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Container CPU Cores (cAdvisor)",
+      "title": "Service CPU Cores (per process)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(12, rate(container_cpu_usage_seconds_total{name!=\"\"}[1m]))",
-          "legendFormat": "{{name}}"
+          "expr": "topk(12, rate(process_cpu_seconds_total{job!=\"cadvisor\"}[1m]))",
+          "legendFormat": "{{instance}}"
         }
       ],
       "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] }
@@ -106,7 +106,21 @@
           "legendFormat": "{{instance}}"
         }
       ],
-      "fieldConfig": { "defaults": { "unit": "d", "min": 0 }, "overrides": [] }
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "orange", "value": 14 },
+              { "color": "green", "value": 30 }
+            ]
+          }
+        },
+        "overrides": []
+      }
     }
   ]
 }

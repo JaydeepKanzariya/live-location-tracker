@@ -22,8 +22,11 @@ groups:
             relativeTimeRange: { from: 7200, to: 0 }
             datasourceUid: prometheus
             model:
+              # Only evaluate with real traffic. With zero events in the 2 h window the old
+              # clamp_min(count, 1) form computed (1 - 0/1) / 0.005 = 200 and paged on an idle system.
               expr: >-
-                (1 - (sum(increase(location_e2e_latency_seconds_bucket{le="0.5"}[2h])) / clamp_min(sum(increase(location_e2e_latency_seconds_count[2h])), 1))) / 0.005
+                (1 - (sum(increase(location_e2e_latency_seconds_bucket{le="0.5"}[2h])) / sum(increase(location_e2e_latency_seconds_count[2h])))) / 0.005
+                and on() (sum(increase(location_e2e_latency_seconds_count[2h])) > 50)
               instant: true
               refId: A
           - refId: C
@@ -37,6 +40,8 @@ groups:
                   reducer: { type: last }
 
       # 2. History writer lag (plan 09 + §5.7 fire/resolve drill)
+      # Threshold tuned from the 1,000-socket load test (docs/LOAD-TEST.md): normal bursts reach
+      # ~25 records of lag, while a 2 min writer outage reached ~2,200. Alert above 200 for 1 min.
       - uid: llt-history-writer-lag
         title: History Writer Consumer Lag High
         condition: C
@@ -61,7 +66,7 @@ groups:
               type: threshold
               expression: A
               conditions:
-                - evaluator: { params: [10], type: gt }
+                - evaluator: { params: [200], type: gt }
                   operator: { type: and }
                   reducer: { type: last }
 

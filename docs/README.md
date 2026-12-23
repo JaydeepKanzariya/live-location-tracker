@@ -1,0 +1,37 @@
+# Documentation index
+
+Start here to find the right document. The project root [`README.md`](../README.md) explains what the app is and how to run it locally.
+
+## Run it in production (Google Cloud)
+
+| Document | Use it to |
+|---|---|
+| [`GCP-VM.md`](GCP-VM.md) | Create the Google Cloud VM, reserve the IP, set up the SSH key and connect from your PC |
+| [`DEPLOY.md`](DEPLOY.md) | Harden the VM, set secrets, do the first deploy, verify SSL and headers, set up uptime checks, run the phone test |
+| [`RUNBOOK.md`](RUNBOOK.md) | Operate it: deploy a release, roll back, restart a service, backups and restore, Kafka lag, Keycloak admin |
+| [`LOAD-TEST.md`](LOAD-TEST.md) | Results of the 1,000-socket load test and the three resilience drills |
+| [`../SECURITY.md`](../SECURITY.md) | How to report a vulnerability |
+
+## Where the project stands
+
+| Document | Use it to |
+|---|---|
+| [`STATUS.md`](STATUS.md) | See what is done, what was verified and how, known limits, and what is still open |
+| `screenshots/phase-4/` | Evidence images: rollback demo, Grafana dashboards, trace, alert history, SSL and header grades, uptime monitors |
+| [`PHASE-4-REVIEW.md`](PHASE-4-REVIEW.md) | The independent review of the production phase (historical) |
+
+## Design and plan
+
+| Document | Use it to |
+|---|---|
+| [`plan/00-overview.md`](plan/00-overview.md) | Read the plan in sections, starting with the overview |
+| [`PLAN-COMPLETE.md`](PLAN-COMPLETE.md) | Read the whole plan in one file |
+| [`../DESIGN.md`](../DESIGN.md) | Visual design rules for the web app |
+
+## How each phase was built (historical)
+
+[`BUILD-PROMPT.md`](BUILD-PROMPT.md), [`PHASE-3.2-UI-BRIEF.md`](PHASE-3.2-UI-BRIEF.md), [`UI-IMPROVEMENT-BRIEF.md`](UI-IMPROVEMENT-BRIEF.md) and [`PHASE-4-BUILD-PROMPT.md`](PHASE-4-BUILD-PROMPT.md) are the instructions the builder worked from. They describe intent at the time, so [`STATUS.md`](STATUS.md) wins if they disagree.
+
+## Load testing the app yourself
+
+See [`../infra/loadtest/README.md`](../infra/loadtest/README.md).

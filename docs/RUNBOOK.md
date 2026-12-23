@@ -1,6 +1,6 @@
 # Operations Runbook (Live Location Tracker v1)
 
-All commands assume SSH as `llt` on the production VM inside `/opt/live-location-tracker`.
+All commands assume SSH as `llt` on the production VM inside `/opt/live-location-tracker`. How to create that VM and connect to it from your PC: [`docs/GCP-VM.md`](GCP-VM.md).
 
 ```bash
 export COMPOSE="docker compose --env-file .env.production -f infra/compose/docker-compose.prod.yml"
@@ -19,7 +19,12 @@ git fetch origin main
 git checkout --detach <40-char-sha>
 bash infra/deploy/deploy.sh <40-char-sha>
 ```
-`deploy.sh` verifies cosign signatures, renders the prod Keycloak realm JSON, runs `kafka-init` and `db-migrate`, restarts `gateway-1` then `gateway-2` one at a time (zero-downtime drain), runs the read-only smoke test, and **automatically rolls back** to the previous SHA if the smoke test fails.
+`deploy.sh` verifies cosign signatures, renders the prod Keycloak realm JSON, runs `kafka-init` and `db-migrate`, restarts `gateway-1` then `gateway-2` one at a time (zero-downtime drain), runs the read-only smoke test, and **automatically rolls back** to the previous SHA if any step after the image pull fails (a service that does not become healthy within its timeout, a migration, or the smoke test). The job then still ends red on purpose, so a failed deploy cannot be mistaken for a successful one.
+
+**Config-only changes need a manual restart.** A deploy only recreates containers whose image or compose config changed. Grafana reads its provisioning files (dashboards, alert rules) at startup, so after a deploy that touches `infra/grafana/**` run:
+```bash
+$COMPOSE restart grafana
+```
 
 ---
 
@@ -30,6 +35,8 @@ bash infra/deploy/rollback.sh
 # Or roll back to an explicit SHA:
 bash infra/deploy/rollback.sh <previous-40-char-sha>
 ```
+The automatic rollback was demonstrated on production on 2026-12-23 with a deliberately bad gateway build (`docs/STATUS.md` item 31, screenshots in `docs/screenshots/phase-4/rollback-*.png`).
+
 Check currently deployed and previous SHA:
 ```bash
 cat /var/lib/live-location-tracker/current_sha
@@ -106,18 +113,23 @@ cat /var/lib/live-location-tracker/previous_sha
 
 ## 7. Access Keycloak Admin Console (Blocked Publicly)
 
-Caddy returns `403` for `https://auth.<domain>/admin/*`. Reach the admin console over an SSH tunnel:
+Caddy returns `403` for `https://auth.<domain>/admin/*` and `/realms/master*`. The admin **web UI cannot be used through an SSH tunnel**: Keycloak builds its redirects from `KC_HOSTNAME=https://auth.<domain>`, so the browser is sent to the blocked public `/admin/` URL and shows *Forbidden*. Use the admin CLI inside the container instead (it talks to Keycloak on its own port and never goes through Caddy):
 
-1. On the VM, find Keycloak's internal IP:
-   ```bash
-   KC_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $($COMPOSE ps -q keycloak))
-   echo "$KC_IP"
-   ```
-2. From your local machine, open an SSH tunnel directly to `$KC_IP:8080`:
-   ```bash
-   ssh -L 18080:<KC_IP>:8080 -N llt@<vm-host>
-   ```
-3. Browse to `http://127.0.0.1:18080/admin/`. Close the SSH tunnel when finished.
+```bash
+KC="$COMPOSE exec keycloak /opt/keycloak/bin/kcadm.sh"
+# Log in (prompts for the password; do not put it on the command line)
+$COMPOSE exec -it keycloak /opt/keycloak/bin/kcadm.sh config credentials \
+  --server http://localhost:8080 --realm master --user <admin-user>
+$KC get users -r master --fields username,enabled
+```
+
+Create a permanent admin and remove the bootstrap one (`docs/DEPLOY.md` §5 has the full sequence):
+```bash
+$KC create users -r master -s username=<new-admin> -s enabled=true
+$COMPOSE exec -it keycloak /opt/keycloak/bin/kcadm.sh set-password -r master --username <new-admin>
+$KC add-roles -r master --uusername <new-admin> --rolename admin
+```
+Store the new password in a password manager, not in a file or shell history.
 
 ---
 
@@ -129,4 +141,5 @@ Caddy returns `403` for `https://auth.<domain>/admin/*`. Reach the admin console
 | **Distributed traces** | Grafana → **Explore → Tempo** (search by service `gateway`, `history-writer`, `presence-projector`; click any span → **Logs for this span** jumps to correlated Loki logs via `trace_id`) |
 | **Container logs** | Grafana → **Explore → Loki** (`{compose_service="gateway-1"}`), or `$COMPOSE logs --tail=200 <service>` |
 | **Alerts** | Grafana → **Alerting → Alert rules** (`live-location-tracker-slo-and-infra`, 9 rules provisioned as code) |
+| **Container-level metrics** | cAdvisor runs and is scraped, but on the production VM (Docker 29 with the containerd image store) it only exports host and systemd cgroups, not per-container series (`docs/STATUS.md` item 32, upstream google/cadvisor#3643). The Host dashboard therefore shows per-process memory and CPU from each service's own `process_*` metrics; use `docker stats` for a live per-container view |
 | **Internal `/metrics`** | Scraped internally by Prometheus only (`gateway-1:9464`, `gateway-2:9464`, `history-writer:9465`, `presence-projector-1/2:9466`); blocked at Caddy (`404`) |
