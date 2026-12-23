@@ -2,6 +2,8 @@
 
 This guide covers provisioning, hardening, deploying, and verifying Live Location Tracker v1 on a single Ubuntu 24.04 LTS VM (**4 vCPU / 16 GB RAM / >= 80 GB SSD**, Owner Decisions D1–D7).
 
+Need to create the Google Cloud VM, or connect to it from your PC (SSH key, `~/.ssh/config`, tunnels, troubleshooting)? See [`docs/GCP-VM.md`](GCP-VM.md) first.
+
 ---
 
 ## 1. Host Provisioning & Hardening (§5.8)

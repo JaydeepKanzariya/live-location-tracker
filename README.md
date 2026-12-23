@@ -27,6 +27,7 @@ This repository holds two versions side by side:
 - Visual design rules: [`DESIGN.md`](DESIGN.md)
 - Current progress, verification results and known issues: [`docs/STATUS.md`](docs/STATUS.md)
 - Build instructions for each phase: [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md)
+- All documentation, by purpose: [`docs/README.md`](docs/README.md). Running it on Google Cloud: [`docs/GCP-VM.md`](docs/GCP-VM.md), [`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/RUNBOOK.md`](docs/RUNBOOK.md)
 
 When v1 reaches the same features as the prototype, the prototype moves to `legacy/` and this README switches to v1.
 

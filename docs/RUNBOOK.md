@@ -1,6 +1,6 @@
 # Operations Runbook (Live Location Tracker v1)
 
-All commands assume SSH as `llt` on the production VM inside `/opt/live-location-tracker`.
+All commands assume SSH as `llt` on the production VM inside `/opt/live-location-tracker`. How to create that VM and connect to it from your PC: [`docs/GCP-VM.md`](GCP-VM.md).
 
 ```bash
 export COMPOSE="docker compose --env-file .env.production -f infra/compose/docker-compose.prod.yml"
