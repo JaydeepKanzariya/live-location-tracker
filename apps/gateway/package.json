@@ -31,7 +31,7 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@testcontainers/postgresql": "^11.0.0",
+    "@testcontainers/postgresql": "^12.2.3",
     "@testcontainers/redis": "^11.0.0",
     "@types/pg": "^8.15.0",
     "socket.io-client": "^4.8.4",
