@@ -114,7 +114,7 @@
 
 ### Not yet done (owner infrastructure ready 2026-12-17; needs merge + first live deploy)
 - Live VM deploy via GitHub Actions `deploy` workflow (`§5.8`), SSL Labs (`>= A`) & security-headers (`>= A`) grades, enforced CSP console check, and live Keycloak `signal` theme + `__Host-sid` browser verification (`§5.4`, `§5.5`).
-- Live screenshots in `docs/screenshots/phase-4/`: cross-service Tempo trace + Tempo-to-Loki log link, 3+ Grafana dashboards with live data, deliberate `history-writer` lag alert firing & resolving, and automatic rollback demonstration with a bad build (`§5.6`–`§5.8`).
+- Live screenshots in `docs/screenshots/phase-4/`: cross-service Tempo trace + Tempo-to-Loki log link, 3+ Grafana dashboards with live data, and deliberate `history-writer` lag alert firing & resolving (`§5.6`–`§5.8`). The automatic rollback demonstration is done (item 31); only its screenshots need saving.
 - Backup + tested restore on VM (`§5.8`) and external uptime check setup.
 - 1,000-socket steady-state (10+ min) + spike + 3 resilience drills from a separate load generator recorded in `docs/LOAD-TEST.md` (`§5.9`).
 - Real phone test on iOS Safari & Android Chrome (`§5.10`, checklist in `docs/DEPLOY.md`).
@@ -472,6 +472,8 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 28. **Client-clock skew in `location_e2e_latency_seconds` (`gateway` / alerting):** `Broadcaster` observes `location_e2e_latency_seconds` as `nowMs - entry.occurredAt` (client clock), so a mobile device with a skewed clock can skew the SLO burn metric. Same-machine load-test e2e latency (`e2e-probe.mjs`) avoids this by measuring `performance.now()` on one host.
 29. **Unfenced `presence-projector` stale-sweep publish (`presence-projector`):** The Redis `SET NX PX` leader lock (`#8`) prevents duplicate sweeps in normal operation, but does not pass a fencing token to Kafka if a single Kafka publish stalls past the 15 s lease TTL; at worst, two replicas emit idempotent duplicate `presence.stale` events.
 30. **Post-deploy tuning items (`infra`):** HSTS `max-age` was raised from `86400` to `31536000` (1 year, no `preload`) in `infra/caddy/Caddyfile` after the first stable deploy. The `History Writer Consumer Lag High` threshold was raised from `10` to `200` records (still `for: 1m`) in `infra/grafana/provisioning/alerting/alert-rules.yml`, because the 1k-socket load test showed the old threshold firing on normal bursts (see `docs/LOAD-TEST.md`).
+
+31. **Automatic rollback demonstrated on production (2026-12-23):** PR #26 (`fd50389`) deliberately made the gateway exit at start-up when `NODE_ENV=production` (CI runs in `test`/`development`, so every check was green and the image was built and signed). Deploy workflow run #8 for that SHA: all five cosign verifications passed, `gateway-1` was rolled first and logged `ERROR: gateway-1 did not become healthy within 90s`, the `ERR` trap fired (`Deploy of fd50389... failed during 'gateway-1-rollout'`) and `rollback.sh` redeployed the previous SHA `2c4cc6f` by its recorded digests. `gateway-2` kept serving throughout; both gateways ended healthy on the pre-demo digest `sha256:b4ffe17b...`, `/readyz` returned ready and the smoke test passed. The job still exits red by design. The bad commit was reverted in PR #27 (`ea7be3e`) and is no longer on `main`. Screenshots: `docs/screenshots/phase-4/rollback-*.png`.
 
 ### Resolved in Phase 4
 | Limit | Fix | Proving test |
