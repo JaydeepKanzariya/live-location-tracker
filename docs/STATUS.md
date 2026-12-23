@@ -8,11 +8,12 @@
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 - **Phase 3.1 (Login page polish): DONE 2026-12-08.** Merged to `main` via PR #6 (merge commit `4365eae`); CI green on `main`.
 - **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): DONE 2026-12-09.** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (Parts A + B) merged via PR #12 (merge commit `d483a0c`); PR 2 (Part C history playback scrubber + Part D 8 approved HUD/live-map polish items) merged via PR #13 (merge commit `f75b2d7`). CI green on `main` after both merges. e2e is now 8 tests, 24/24 at `--repeat-each=3`; initial JS 162.87 KB gzip.
-- **Phase 4 (Production-grade): IN PROGRESS.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24.
+- **Phase 4 (Production-grade): DONE and LIVE at `https://app.livetrack.dev` (2026-12-23).** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, merged to `main` (PR #15, follow-ups #25 to #29).
   - Code and local verification done 2026-12-17.
   - Reviewed 2026-12-17 (`docs/PHASE-4-REVIEW.md`). Fixed B1–B6 and S1–S12 (`3e3fb8e..d4193f6`), then resolved the PR #15 Trivy and CodeQL findings (`eaa2107..4516a4d`).
   - Owner infrastructure ready 2026-12-17: GCP VM (Ubuntu 24.04, static IP), domain `livetrack.dev` with `app.`/`auth.`/`grafana.` A records, GitHub `production` environment + 4 `SSH_*` secrets, ntfy alert topic, ArcGIS API key.
-  - Next: verify PR #15 CI passes all checks, update the `main` ruleset with the new check names, merge, set up the VM per `docs/DEPLOY.md`, run the `deploy` workflow, then complete the live evidence items below.
+  - Deployed to the GCP VM through the `deploy` workflow; automatic rollback demonstrated (item 31); 1,000-socket load test, backup + restore test, external grades and uptime monitors done (see "Phase 4 live verification" below).
+  - Next: real phone test, final UptimeRobot screenshots before 2026-12-31, then Phase 5 (final README, demo video, fresh-clone test).
 - Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
 
 ---
@@ -112,12 +113,20 @@
 - Real B5 + S11 20-user local loadtest proof & real B6 local restore proof: verified on 2026-12-17 (pre-base-image-bump, unchanged app/restore code).
 - `gitleaks detect --source /repo --no-banner`: **0 leaks found**.
 
-### Not yet done (owner infrastructure ready 2026-12-17; needs merge + first live deploy)
-- Live VM deploy via GitHub Actions `deploy` workflow (`§5.8`), SSL Labs (`>= A`) & security-headers (`>= A`) grades, enforced CSP console check, and live Keycloak `signal` theme + `__Host-sid` browser verification (`§5.4`, `§5.5`).
-- Live screenshots in `docs/screenshots/phase-4/`: cross-service Tempo trace + Tempo-to-Loki log link, 3+ Grafana dashboards with live data, and deliberate `history-writer` lag alert firing & resolving (`§5.6`–`§5.8`). The automatic rollback demonstration is done (item 31); only its screenshots need saving.
-- Backup + tested restore on VM (`§5.8`) and external uptime check setup.
-- 1,000-socket steady-state (10+ min) + spike + 3 resilience drills from a separate load generator recorded in `docs/LOAD-TEST.md` (`§5.9`).
-- Real phone test on iOS Safari & Android Chrome (`§5.10`, checklist in `docs/DEPLOY.md`).
+### Phase 4 live verification (updated 2026-12-23)
+Done on `https://app.livetrack.dev`, with evidence in `docs/screenshots/phase-4/`:
+- Live VM deploy through the `deploy` workflow, including a deliberate bad build that rolled back automatically (item 31; `rollback-*.png`).
+- SSL Labs **A+** for `app.` and `auth.`; securityheaders **A+** for `app.` and the Keycloak login page (`ssllabs-*.png`, `securityheaders-*.png`). CSP is enforced with a clean console.
+- Backup and a tested non-destructive restore on the VM, with a nightly cron (`docs/DEPLOY.md`, `docs/RUNBOOK.md`).
+- External uptime checks: UptimeRobot monitors on `/readyz` and the Keycloak OIDC discovery URL, both Up at 100% (`uptimerobot-*.png`).
+- 1,000-socket steady state, spike and 3 resilience drills from a separate generator (`docs/LOAD-TEST.md`).
+- Four provisioned Grafana dashboards with live data (`grafana-1` to `grafana-4`), Grafana requires login (`grafana-5-login-required-not-anonymous.png`), a cross-service Tempo trace (`tempo-1-cross-service-trace.png`) and the lag alert firing and resolving (`alert-1-history-writer-lag-fired-and-resolved.png`).
+
+Still open:
+- Tempo-to-Loki log link: every span carries a logs link that queries Loki by trace ID, but no healthy request emits a log line (the app logs only warnings and errors), so there is no screenshot of a trace that returns logs.
+- Alert rules list showing all 9 rules normal, to be taken after the item 33 fix is deployed and Grafana restarted.
+- Real phone test on iOS Safari and Android Chrome (`§5.10`, checklist in `docs/DEPLOY.md`).
+- Final UptimeRobot screenshots a day or two before the 2026-12-31 deadline, when the 7-day and 30-day figures cover more than the first day.
 
 ### How to run and verify Phase 4
 ```bash
@@ -477,6 +486,8 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 
 32. **Per-container metrics limitation (`infra`):** the production VM runs Docker 29.10.2 with the containerd image store (`io.containerd.snapshotter.v1`). cAdvisor v0.51.0 cannot read container layer metadata there (`failed to identify the read-write layer ID ... layerdb/.../mount-id: no such file or directory`), so it exports host and systemd cgroups only, with no per-container series or `name` label. Upstream tracks this as google/cadvisor#3643 (closed as not planned; no released fix found as of v0.61.1). The Host dashboard's two per-container panels were therefore replaced by per-process panels built from the `process_resident_memory_bytes` and `process_cpu_seconds_total` series that every app service and exporter already exports. cAdvisor still runs and is scraped; changing Docker's storage driver on the live VM was judged riskier than the gain. The "Public TLS Certificate Days Remaining" stat now has thresholds (red under 14 days, orange under 30, green above) instead of Grafana's default, which showed a healthy 89-day certificate in red.
 
+33. **`E2E Latency SLO Burn` paged on an idle system (`infra`):** the burn-rate expression divided by `clamp_min(count, 1)`, so with zero events in the 2 h window it evaluated to `(1 - 0/1) / 0.005 = 200` and the page-severity rule fired. It had been firing since 2026-12-22 14:12 UTC, and had also fired and cleared before the load test whenever the app went idle. The expression now only evaluates when the window holds more than 50 events (`and on() (sum(increase(location_e2e_latency_seconds_count[2h])) > 50)`), so an idle system returns no data and the rule stays normal. Checked against Prometheus: no result now, burn `0.17` during and `0.34` after the load test, against the threshold of `14`. Like other provisioning changes, it needs a Grafana restart after deploy.
+
 ### Resolved in Phase 4
 | Limit | Fix | Proving test |
 |---|---|---|
@@ -492,7 +503,7 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 ---
 
 ## Upcoming Phase Checklists
-- **Phase 4 (Production / Caddy): built 2026-12-17, see the Phase 4 section.** `TRUST_PROXY=1`, Caddy static serving + proxying, e2e in CI, the Esri terms check, the production realm/theme and the plan-scope items below are done. Still open: the real phone test (in "Not yet done").
+- **Phase 4 (Production / Caddy): built 2026-12-17, see the Phase 4 section.** `TRUST_PROXY=1`, Caddy static serving + proxying, e2e in CI, the Esri terms check, the production realm/theme and the plan-scope items below are done. Still open: the real phone test (in "Phase 4 live verification").
   - **Required:** Set `TRUST_PROXY=1` (hop count) in the gateway environment behind Caddy so HTTP and Socket.IO rate limits key on the real client IP instead of Caddy's IP.
   - Have Caddy serve `apps/web/dist` and reverse-proxy `/auth`, `/api`, and `/socket.io` to the gateway (do not add static file serving to the gateway).
   - ~~Wire `npm run test:e2e` into CI~~ Done 2026-12-08 ahead of Phase 3.2 (`web-e2e` job). Known limit #21.

@@ -22,8 +22,11 @@ groups:
             relativeTimeRange: { from: 7200, to: 0 }
             datasourceUid: prometheus
             model:
+              # Only evaluate with real traffic. With zero events in the 2 h window the old
+              # clamp_min(count, 1) form computed (1 - 0/1) / 0.005 = 200 and paged on an idle system.
               expr: >-
-                (1 - (sum(increase(location_e2e_latency_seconds_bucket{le="0.5"}[2h])) / clamp_min(sum(increase(location_e2e_latency_seconds_count[2h])), 1))) / 0.005
+                (1 - (sum(increase(location_e2e_latency_seconds_bucket{le="0.5"}[2h])) / sum(increase(location_e2e_latency_seconds_count[2h])))) / 0.005
+                and on() (sum(increase(location_e2e_latency_seconds_count[2h])) > 50)
               instant: true
               refId: A
           - refId: C
