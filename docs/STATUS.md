@@ -120,7 +120,7 @@ Done on `https://app.livetrack.dev`, with evidence in `docs/screenshots/phase-4/
 - Backup and a tested non-destructive restore on the VM, with a nightly cron (`docs/DEPLOY.md`, `docs/RUNBOOK.md`).
 - External uptime checks: UptimeRobot monitors on `/readyz` and the Keycloak OIDC discovery URL, both Up at 100% (`uptimerobot-*.png`).
 - 1,000-socket steady state, spike and 3 resilience drills from a separate generator (`docs/LOAD-TEST.md`).
-- Four provisioned Grafana dashboards with live data (`grafana-1` to `grafana-4`), Grafana requires login (`grafana-5-login-required-not-anonymous.png`), a cross-service Tempo trace (`tempo-1-cross-service-trace.png`) and the lag alert firing and resolving (`alert-1-history-writer-lag-fired-and-resolved.png`).
+- Four provisioned Grafana dashboards with live data (`grafana-1` to `grafana-4`), Grafana requires login (`grafana-5-login-required-not-anonymous.png`), a cross-service Tempo trace (`tempo-1-cross-service-trace.png`), the lag alert firing and resolving (`alert-1-history-writer-lag-fired-and-resolved.png`) and all 9 rules Normal after the SLO fix (`alert-2-all-rules-normal.png`).
 
 Still open:
 - Tempo-to-Loki log link: every span carries a logs link that queries Loki by trace ID, but no healthy request emits a log line (the app logs only warnings and errors), so there is no screenshot of a trace that returns logs.
