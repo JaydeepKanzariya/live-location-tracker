@@ -80,7 +80,11 @@ the test window (Grafana alert history, times in IST):
   20 s outage was shorter than the rule's pending period, which is the intended behaviour for a
   short, planned restart.
 - **`E2E Latency SLO Burn` (page severity).** Cleared (`Alerting` to `Normal`) at 15:17, before the
-  load test started. It did not fire during the test.
+  load test started. It did not fire during the test. That earlier alert was not a latency problem: the
+  rule divided by `clamp_min(count, 1)`, so with no events in its 2 h window it evaluated to 200 and
+  paged on an idle system. It started firing again at 19:42 IST once the test traffic had left the
+  window, and was fixed on 2026-12-23 so it only evaluates when the window holds more than 50 events
+  (`docs/STATUS.md` item 33).
 
 ## Issues found
 

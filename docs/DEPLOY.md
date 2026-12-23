@@ -150,13 +150,27 @@ echo "<ghcr-read-packages-pat>" | docker login ghcr.io -u <github-user> --passwo
 
 Trigger **Actions → Deploy to Production → Run workflow** with the 40-char commit SHA from `main` (or run manually on the VM: `bash infra/deploy/deploy.sh <sha>`).
 
-After first boot:
-1. Open an SSH tunnel to Keycloak (since `/admin` is blocked at Caddy):
+After first boot, replace the bootstrap admin. Do this with the admin CLI inside the Keycloak container, **not** the web UI: Caddy blocks `/admin` and Keycloak redirects the browser to its public hostname, so the UI through an SSH tunnel only shows *Forbidden* (`docs/RUNBOOK.md` §7).
+
+1. On the VM, log in with the bootstrap admin (the command prompts for the password):
    ```bash
-   ssh -L 18080:127.0.0.1:8080 llt@<vm-host>
+   cd /opt/live-location-tracker
+   COMPOSE="docker compose --env-file .env.production -f infra/compose/docker-compose.prod.yml"
+   KC="$COMPOSE exec keycloak /opt/keycloak/bin/kcadm.sh"
+   $COMPOSE exec -it keycloak /opt/keycloak/bin/kcadm.sh config credentials \
+     --server http://localhost:8080 --realm master --user <KC_BOOTSTRAP_ADMIN_USERNAME>
    ```
-   (On the VM, bind a temporary local port forward if Keycloak is only on `llt_internal`: see `docs/RUNBOOK.md`.)
-2. Log in with `KC_BOOTSTRAP_ADMIN_USERNAME`, create a permanent admin user in the `master` realm with a strong password, verify login as the new admin, and **delete or disable the bootstrap admin account**.
+2. Create a permanent admin, set its password (prompted), and give it the `admin` role. Save the password in a password manager:
+   ```bash
+   $KC create users -r master -s username=<new-admin> -s enabled=true
+   $COMPOSE exec -it keycloak /opt/keycloak/bin/kcadm.sh set-password -r master --username <new-admin>
+   $KC add-roles -r master --uusername <new-admin> --rolename admin
+   ```
+3. Check that the new admin can log in (`kcadm.sh config credentials` again with the new user), then **delete the bootstrap admin** and confirm its login now fails with `Invalid user credentials`:
+   ```bash
+   BOOT_ID=$($KC get users -r master -q username=<KC_BOOTSTRAP_ADMIN_USERNAME> --fields id --format csv --noquotes | tr -d '\r')
+   $KC delete users/$BOOT_ID -r master
+   ```
 
 ---
 
@@ -169,7 +183,7 @@ Add a nightly cron job for `llt` (`crontab -e`):
 - Backups are written outside Docker volumes to `/var/backups/live-location-tracker/YYYY-MM-DD_HHMMSSZ/` with `SHA256SUMS` and 7-day retention (`BACKUP_RETENTION_DAYS=7`).
 - Optional off-host sync (recommended): `rsync -az /var/backups/live-location-tracker/ <offsite-host>:llt-backups/` or `rclone sync`.
 - **Redis and Kafka are rebuildable** (live sessions/presence recover from client reconnects; history is authoritative in TimescaleDB) and do not need disk snapshots.
-- **Test one restore** using `bash infra/deploy/restore-postgres.sh <backup-dir> --confirm` and record the verified row counts in `docs/STATUS.md`.
+- **Test one restore** using `bash infra/deploy/restore-postgres.sh <backup-dir> --confirm` and record the verified row counts in `docs/STATUS.md`. `restore-postgres.sh` drops the live databases, so it needs downtime. A non-destructive check is to restore the dump into scratch databases (for example `restore_test` and `restore_kc`), compare row counts with the live ones, then drop them. On 2026-12-22 that check matched live (2 users, 22 history rows, 2 Keycloak realms); the destructive restore was not run.
 
 ---
 
@@ -182,6 +196,9 @@ Add a nightly cron job for `llt` (`crontab -e`):
    - Check 1: `GET https://app.<domain>/readyz` expecting HTTP `200` every 5 min.
    - Check 2: `GET https://auth.<domain>/realms/tracker/.well-known/openid-configuration` expecting HTTP `200` every 5 min.
    - Route downtime alerts to the owner's email/webhook.
+   - Free plans check every 5 minutes and give only a 24-hour response-time chart and no SSL/domain expiry; that is enough here because Grafana already alerts on certificate expiry (`TLS Certificate Expiring Within 14 Days`).
+
+Results on 2026-12-23: SSL Labs **A+** for `app.` and `auth.`, securityheaders **A+** for `app.` and the Keycloak login page, CSP enforced, both UptimeRobot monitors Up at 100%. Screenshots: `docs/screenshots/phase-4/ssllabs-*.png`, `securityheaders-*.png`, `uptimerobot-*.png`. A scan of the bare `https://auth.<domain>/` can show a poor grade: it redirects to `/admin/`, which Caddy blocks on purpose. Scan `/realms/tracker/account` instead.
 
 ---
 

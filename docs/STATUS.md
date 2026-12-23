@@ -8,11 +8,12 @@
 - **Phase 3 (Frontend): DONE 2026-12-04.** Merged to `main` via PR #4 (merge commit `ebdc20f`); PR CI green on all four jobs.
 - **Phase 3.1 (Login page polish): DONE 2026-12-08.** Merged to `main` via PR #6 (merge commit `4365eae`); CI green on `main`.
 - **Phase 3.2 (Whole-app UI polish, heartbeat worker, Keycloak theme, history playback): DONE 2026-12-09.** Brief: `docs/PHASE-3.2-UI-BRIEF.md`. PR 1 (Parts A + B) merged via PR #12 (merge commit `d483a0c`); PR 2 (Part C history playback scrubber + Part D 8 approved HUD/live-map polish items) merged via PR #13 (merge commit `f75b2d7`). CI green on `main` after both merges. e2e is now 8 tests, 24/24 at `--repeat-each=3`; initial JS 162.87 KB gzip.
-- **Phase 4 (Production-grade): IN PROGRESS.** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, branch `phase-4/production`, target handoff 2026-12-24.
+- **Phase 4 (Production-grade): DONE and LIVE at `https://app.livetrack.dev` (2026-12-23).** Prompt: `docs/PHASE-4-BUILD-PROMPT.md`, merged to `main` (PR #15, follow-ups #25 to #29).
   - Code and local verification done 2026-12-17.
   - Reviewed 2026-12-17 (`docs/PHASE-4-REVIEW.md`). Fixed B1–B6 and S1–S12 (`3e3fb8e..d4193f6`), then resolved the PR #15 Trivy and CodeQL findings (`eaa2107..4516a4d`).
   - Owner infrastructure ready 2026-12-17: GCP VM (Ubuntu 24.04, static IP), domain `livetrack.dev` with `app.`/`auth.`/`grafana.` A records, GitHub `production` environment + 4 `SSH_*` secrets, ntfy alert topic, ArcGIS API key.
-  - Next: verify PR #15 CI passes all checks, update the `main` ruleset with the new check names, merge, set up the VM per `docs/DEPLOY.md`, run the `deploy` workflow, then complete the live evidence items below.
+  - Deployed to the GCP VM through the `deploy` workflow; automatic rollback demonstrated (item 31); 1,000-socket load test, backup + restore test, external grades and uptime monitors done (see "Phase 4 live verification" below).
+  - Next: real phone test, final UptimeRobot screenshots before 2026-12-31, then Phase 5 (final README, demo video, fresh-clone test).
 - Phase 3.1 details: Always-dark login scope, specular card rim and aura, staged entrance, simulated pipeline strip, canvas preview map with trails, dev-only demo hint. Verified: format, lint, typecheck 13/13, web unit 22/22, e2e 18/18 (`--repeat-each=3`), initial JS 162.84 KB gzip, axe 0 serious on 5 screens, zero `/socket.io` requests signed out. Screenshots in `docs/screenshots/login-ui/`.
 
 ---
@@ -502,7 +503,7 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 ---
 
 ## Upcoming Phase Checklists
-- **Phase 4 (Production / Caddy): built 2026-12-17, see the Phase 4 section.** `TRUST_PROXY=1`, Caddy static serving + proxying, e2e in CI, the Esri terms check, the production realm/theme and the plan-scope items below are done. Still open: the real phone test (in "Not yet done").
+- **Phase 4 (Production / Caddy): built 2026-12-17, see the Phase 4 section.** `TRUST_PROXY=1`, Caddy static serving + proxying, e2e in CI, the Esri terms check, the production realm/theme and the plan-scope items below are done. Still open: the real phone test (in "Phase 4 live verification").
   - **Required:** Set `TRUST_PROXY=1` (hop count) in the gateway environment behind Caddy so HTTP and Socket.IO rate limits key on the real client IP instead of Caddy's IP.
   - Have Caddy serve `apps/web/dist` and reverse-proxy `/auth`, `/api`, and `/socket.io` to the gateway (do not add static file serving to the gateway).
   - ~~Wire `npm run test:e2e` into CI~~ Done 2026-12-08 ahead of Phase 3.2 (`web-e2e` job). Known limit #21.
