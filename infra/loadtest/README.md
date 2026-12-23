@@ -88,4 +88,16 @@ docker compose --env-file .env.production -f infra/compose/docker-compose.prod.y
 
 (Redis `presence:offline:*` tombstones auto-expire in 120 s and `rl:*` buckets expire in 60 s.)
 
+**Known cleanup gaps** (found in the 2026-12-22 run, `docs/LOAD-TEST.md`): the app-side erase removed history for only 50 of 1,002 users, and `user_last_location` rows are not deleted. After `npm run cleanup`, check on the VM that nothing from the test remains and delete it if it does (delete `user_last_location` first, it has a foreign key to `users`):
+
+```bash
+docker compose --env-file .env.production -f infra/compose/docker-compose.prod.yml exec -T timescaledb \
+  psql -U "$POSTGRES_USER" -d "${POSTGRES_DB:-tracker}" -c "\
+  DELETE FROM location_history WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%@loadtest.invalid');\
+  DELETE FROM user_last_location WHERE user_id IN (SELECT id FROM users WHERE email LIKE '%@loadtest.invalid');\
+  DELETE FROM users WHERE email LIKE '%@loadtest.invalid';"
+```
+
+**Known Artillery issue:** `engine_socketio.js` can call its callback twice (`Callback was already called`) when a socket errors after connecting, which crashes the worker. It happened once in a 13-minute run. Artillery sockets also do not reconnect after a server-initiated disconnect, so during the gateway-restart drill the sockets on the restarted gateway stay disconnected and the accepted rate roughly halves; the real web client reconnects (`apps/web/src/lib/socket.ts`).
+
 Finally, restore `RATE_LIMIT_AUTH_MAX=30`, `RATE_LIMIT_HISTORY_MAX=30`, `RATE_LIMIT_SOCKET_HANDSHAKE_MAX=60`, and `OTEL_TRACES_SAMPLER_ARG=0.05` in `.env.production` and roll the gateways.
