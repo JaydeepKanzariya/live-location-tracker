@@ -23,7 +23,7 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@testcontainers/postgresql": "^11.0.0",
+    "@testcontainers/postgresql": "^12.2.3",
     "@types/pg": "^8.15.0",
     "drizzle-kit": "^0.31.0",
     "testcontainers": "^11.0.0",
