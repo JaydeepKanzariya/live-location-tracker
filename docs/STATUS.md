@@ -112,12 +112,20 @@
 - Real B5 + S11 20-user local loadtest proof & real B6 local restore proof: verified on 2026-12-17 (pre-base-image-bump, unchanged app/restore code).
 - `gitleaks detect --source /repo --no-banner`: **0 leaks found**.
 
-### Not yet done (owner infrastructure ready 2026-12-17; needs merge + first live deploy)
-- Live VM deploy via GitHub Actions `deploy` workflow (`§5.8`), SSL Labs (`>= A`) & security-headers (`>= A`) grades, enforced CSP console check, and live Keycloak `signal` theme + `__Host-sid` browser verification (`§5.4`, `§5.5`).
-- Live screenshots in `docs/screenshots/phase-4/`: cross-service Tempo trace + Tempo-to-Loki log link, 3+ Grafana dashboards with live data, and deliberate `history-writer` lag alert firing & resolving (`§5.6`–`§5.8`). The automatic rollback demonstration is done (item 31); only its screenshots need saving.
-- Backup + tested restore on VM (`§5.8`) and external uptime check setup.
-- 1,000-socket steady-state (10+ min) + spike + 3 resilience drills from a separate load generator recorded in `docs/LOAD-TEST.md` (`§5.9`).
-- Real phone test on iOS Safari & Android Chrome (`§5.10`, checklist in `docs/DEPLOY.md`).
+### Phase 4 live verification (updated 2026-12-23)
+Done on `https://app.livetrack.dev`, with evidence in `docs/screenshots/phase-4/`:
+- Live VM deploy through the `deploy` workflow, including a deliberate bad build that rolled back automatically (item 31; `rollback-*.png`).
+- SSL Labs **A+** for `app.` and `auth.`; securityheaders **A+** for `app.` and the Keycloak login page (`ssllabs-*.png`, `securityheaders-*.png`). CSP is enforced with a clean console.
+- Backup and a tested non-destructive restore on the VM, with a nightly cron (`docs/DEPLOY.md`, `docs/RUNBOOK.md`).
+- External uptime checks: UptimeRobot monitors on `/readyz` and the Keycloak OIDC discovery URL, both Up at 100% (`uptimerobot-*.png`).
+- 1,000-socket steady state, spike and 3 resilience drills from a separate generator (`docs/LOAD-TEST.md`).
+- Four provisioned Grafana dashboards with live data (`grafana-1` to `grafana-4`), Grafana requires login (`grafana-5-login-required-not-anonymous.png`), a cross-service Tempo trace (`tempo-1-cross-service-trace.png`) and the lag alert firing and resolving (`alert-1-history-writer-lag-fired-and-resolved.png`).
+
+Still open:
+- Tempo-to-Loki log link: every span carries a logs link that queries Loki by trace ID, but no healthy request emits a log line (the app logs only warnings and errors), so there is no screenshot of a trace that returns logs.
+- Alert rules list showing all 9 rules normal, to be taken after the item 33 fix is deployed and Grafana restarted.
+- Real phone test on iOS Safari and Android Chrome (`§5.10`, checklist in `docs/DEPLOY.md`).
+- Final UptimeRobot screenshots a day or two before the 2026-12-31 deadline, when the 7-day and 30-day figures cover more than the first day.
 
 ### How to run and verify Phase 4
 ```bash
@@ -476,6 +484,8 @@ npm run test:e2e -- --repeat-each=3                             # 18-run flake v
 31. **Automatic rollback demonstrated on production (2026-12-23):** PR #26 (`fd50389`) deliberately made the gateway exit at start-up when `NODE_ENV=production` (CI runs in `test`/`development`, so every check was green and the image was built and signed). Deploy workflow run #8 for that SHA: all five cosign verifications passed, `gateway-1` was rolled first and logged `ERROR: gateway-1 did not become healthy within 90s`, the `ERR` trap fired (`Deploy of fd50389... failed during 'gateway-1-rollout'`) and `rollback.sh` redeployed the previous SHA `2c4cc6f` by its recorded digests. `gateway-2` kept serving throughout; both gateways ended healthy on the pre-demo digest `sha256:b4ffe17b...`, `/readyz` returned ready and the smoke test passed. The job still exits red by design. The bad commit was reverted in PR #27 (`ea7be3e`) and is no longer on `main`. Screenshots: `docs/screenshots/phase-4/rollback-*.png`.
 
 32. **Per-container metrics limitation (`infra`):** the production VM runs Docker 29.10.2 with the containerd image store (`io.containerd.snapshotter.v1`). cAdvisor v0.51.0 cannot read container layer metadata there (`failed to identify the read-write layer ID ... layerdb/.../mount-id: no such file or directory`), so it exports host and systemd cgroups only, with no per-container series or `name` label. Upstream tracks this as google/cadvisor#3643 (closed as not planned; no released fix found as of v0.61.1). The Host dashboard's two per-container panels were therefore replaced by per-process panels built from the `process_resident_memory_bytes` and `process_cpu_seconds_total` series that every app service and exporter already exports. cAdvisor still runs and is scraped; changing Docker's storage driver on the live VM was judged riskier than the gain. The "Public TLS Certificate Days Remaining" stat now has thresholds (red under 14 days, orange under 30, green above) instead of Grafana's default, which showed a healthy 89-day certificate in red.
+
+33. **`E2E Latency SLO Burn` paged on an idle system (`infra`):** the burn-rate expression divided by `clamp_min(count, 1)`, so with zero events in the 2 h window it evaluated to `(1 - 0/1) / 0.005 = 200` and the page-severity rule fired. It had been firing since 2026-12-22 14:12 UTC, and had also fired and cleared before the load test whenever the app went idle. The expression now only evaluates when the window holds more than 50 events (`and on() (sum(increase(location_e2e_latency_seconds_count[2h])) > 50)`), so an idle system returns no data and the rule stays normal. Checked against Prometheus: no result now, burn `0.17` during and `0.34` after the load test, against the threshold of `14`. Like other provisioning changes, it needs a Grafana restart after deploy.
 
 ### Resolved in Phase 4
 | Limit | Fix | Proving test |
