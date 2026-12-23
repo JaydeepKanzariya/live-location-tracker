@@ -2,7 +2,7 @@
 
 This guide covers two things that `docs/DEPLOY.md` assumes you already have: **creating the Google Cloud VM** and **connecting to it from your own computer**. After the VM exists and you can log in, continue with `docs/DEPLOY.md` §1 (hardening) and §3 (repository and secrets).
 
-> Never commit the VM's IP address, a private SSH key or `.env.production`. This guide uses placeholders such as `<VM_IP>` on purpose. To find the IP at any time: `dig +short app.livetrack.dev` (or look at the VM in the Google Cloud console).
+> Never commit the VM's IP address, a private SSH key or `.env.production`. This guide uses placeholders such as `<VM_IP>` on purpose. To find the IP at any time, see [Find the VM's IP address](#find-the-vms-ip-address).
 
 ## 1. What this project runs on
 
@@ -21,6 +21,40 @@ This guide covers two things that `docs/DEPLOY.md` assumes you already have: **c
 | App location on the VM | `/opt/live-location-tracker` |
 
 One VM runs the whole stack through Docker Compose (Kafka, Redis, TimescaleDB, Keycloak, two gateways, the workers, Caddy and the observability tools). There is no managed database or load balancer.
+
+## Find the VM's IP address
+
+Everywhere this guide says `<VM_IP>`, use the VM's **external (public) IPv4 address**. Pick whichever way suits where you are.
+
+**From inside the VM** (after you can already log in, for example through the browser **SSH** button in the console). The VM does not know its own public IP from its network interfaces, because Google maps it in front of the VM, so ask Google's metadata server, or an outside service:
+
+```bash
+# Public (external) IP, from Google's metadata server. This is the most reliable.
+curl -s -H "Metadata-Flavor: Google" \
+  http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip; echo
+
+# Same answer from an outside service
+curl -s https://ifconfig.me; echo
+
+# Private (internal) IP, only useful inside Google Cloud
+hostname -I
+```
+
+**From your PC, no login needed:**
+
+```powershell
+# What DNS currently points at (should equal the VM's IP)
+nslookup app.livetrack.dev
+# macOS/Linux: dig +short app.livetrack.dev
+
+# Straight from Google Cloud, if the gcloud CLI is installed and logged in
+gcloud compute instances describe live-location-tracker-vm --zone asia-south1-a \
+  --format="get(networkInterfaces[0].accessConfigs[0].natIP)"
+```
+
+**In the console:** Compute Engine → VM instances → the **External IP** column. A reserved address also appears under VPC network → IP addresses.
+
+If the DNS answer and the console disagree, DNS is wrong or stale. Fix the `A` records before anything else (the app and its certificates depend on them).
 
 ## 2. Create the VM
 
@@ -172,7 +206,7 @@ If `ssh -L ...` tells you `Identity file ... not found`, you pasted it into the 
 | Symptom | Likely cause and fix |
 |---|---|
 | `Permission denied (publickey)` | The public key is not on the VM, or the wrong user. Re-add it in the console under SSH Keys, check the username is `llt`, and run `ssh -v -i ~/.ssh/llt-deploy llt@<VM_IP>` to see which key is offered. |
-| `Connection timed out` | Wrong IP, the VM is stopped, or port 22 is blocked. Check the VM is running and the IP matches `dig +short app.livetrack.dev`. |
+| `Connection timed out` | Wrong IP, the VM is stopped, or port 22 is blocked. Check the VM is running and the IP matches the one in [Find the VM's IP address](#find-the-vms-ip-address). |
 | `Identity file ... not accessible: No such file` | The path is wrong or you are on the VM, not your PC (section 6). |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | The VM was recreated, so its host key changed. If you did recreate it: `ssh-keygen -R <VM_IP>`, then connect again. If you did not, stop and find out why before continuing. |
 | Locked out after changing SSH settings | Use the console **SSH** button (browser) or the serial console to log in and fix `/etc/ssh/sshd_config.d/99-hardening.conf`. Do not close your working session until a second one succeeds after changing SSH settings. |
