@@ -18,14 +18,6 @@ import {
 } from './db/postgres.js';
 
 const config = loadConfig(GatewayEnvSchema);
-
-// ROLLBACK DEMO ONLY: deliberately bad build. CI runs with NODE_ENV=test|development so it passes;
-// the production container exits here, never becomes healthy and triggers the automatic rollback.
-// Revert this commit right after the demo.
-if (config.NODE_ENV === 'production') {
-  throw new Error('ROLLBACK DEMO: deliberately bad gateway build (revert this commit)');
-}
-
 const logger = createLogger({ service: `gateway:${config.INSTANCE_ID}`, level: config.LOG_LEVEL });
 const metrics = createGatewayMetrics(`gateway:${config.INSTANCE_ID}`);
 
