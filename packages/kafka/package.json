@@ -17,7 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@confluentinc/kafka-javascript": "^1.11.0",
+    "@confluentinc/kafka-javascript": "^1.11.1",
     "@llt/contracts": "*",
     "@llt/observability": "*",
     "kafkajs": "^2.2.4"
