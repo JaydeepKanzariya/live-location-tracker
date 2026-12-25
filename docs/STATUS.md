@@ -2,7 +2,7 @@
 
 ## Where it stands (2026-12-25)
 - **Development is complete.** v1 is live at `https://app.livetrack.dev`, running `main` at `f894bc8`; `/readyz` returned ready on 2026-12-25 and all 9 alert rules were healthy after the 2026-12-24 deploy.
-- **Phase 5 (Ship): in progress.** The final README is written (the v0 prototype write-up moved to `docs/PROTOTYPE.md`). Open: demo video, fresh-clone test and the iOS Safari check.
+- **Phase 5 (Ship): in progress.** The final README is written (the v0 prototype write-up moved to `docs/PROTOTYPE.md`). The demo video is recorded and linked in the README. Open: fresh-clone test and the iOS Safari check.
 - **Peer test on the live site: passed (2026-12-25).** Two users, each in their own browser session, saw each other and one moving marker (`peer-1-grader1-view.png`, `peer-2-grader2-view.png`).
 - **Not yet verified:** iOS Safari.
 - Dependency updates merged after Phase 4: ESLint 10, Motion 15, `@testcontainers/postgresql` 12 and a minor/patch group (PRs #18, #19, #20, #22).
