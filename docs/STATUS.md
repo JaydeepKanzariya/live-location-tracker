@@ -2,8 +2,9 @@
 
 ## Where it stands (2026-12-25)
 - **Development is complete.** v1 is live at `https://app.livetrack.dev`, running `main` at `f894bc8`; `/readyz` returned ready on 2026-12-25 and all 9 alert rules were healthy after the 2026-12-24 deploy.
-- **Phase 5 (Ship): in progress.** The final README is written (the v0 prototype write-up moved to `docs/PROTOTYPE.md`). Open: demo video, fresh-clone test, and the two checks below.
-- **Not yet verified:** two different users seeing each other on the live site (covered by the CI end-to-end test with real Keycloak, not yet by hand in production), and iOS Safari.
+- **Phase 5 (Ship): in progress.** The final README is written (the v0 prototype write-up moved to `docs/PROTOTYPE.md`). Open: demo video, fresh-clone test and the iOS Safari check.
+- **Peer test on the live site: passed (2026-12-25).** Two users, each in their own browser session, saw each other and one moving marker (`peer-1-grader1-view.png`, `peer-2-grader2-view.png`).
+- **Not yet verified:** iOS Safari.
 - Dependency updates merged after Phase 4: ESLint 10, Motion 15, `@testcontainers/postgresql` 12 and a minor/patch group (PRs #18, #19, #20, #22).
 
 ## Current Phase
@@ -128,10 +129,11 @@ Done on `https://app.livetrack.dev`, with evidence in `docs/screenshots/phase-4/
 - 1,000-socket steady state, spike and 3 resilience drills from a separate generator (`docs/LOAD-TEST.md`).
 - Four provisioned Grafana dashboards with live data (`grafana-1` to `grafana-4`), Grafana requires login (`grafana-5-login-required-not-anonymous.png`), a cross-service Tempo trace (`tempo-1-cross-service-trace.png`), the lag alert firing and resolving (`alert-1-history-writer-lag-fired-and-resolved.png`) and all 9 rules Normal after the SLO fix (`alert-2-all-rules-normal.png`).
 - Android phone test (2026-12-23, live site, signed in as `alice`): signed-out screen, live sharing with the server echo `Confirmed` at 90 to 127 ms, the presence card with speed and GPS accuracy, history replay over TimescaleDB points with the dashed trail, and dark and light themes all work (`phone-android-*.png`). Exact coordinates are blacked out in the screenshots.
+- Live peer test (2026-12-25, desktop Chrome, two separate sessions): `Axay Rider` ran the simulated movement loop; `Dhamo Rider` saw that marker move (16 km/h, "just now"), and each presence card listed the other as 1 peer. Server echo was `Confirmed` at 69 ms and 158 to 164 ms. Exact coordinates are blacked out (`peer-*.png`).
 
 Still open:
 - Tempo-to-Loki log link: every span carries a logs link that queries Loki by trace ID, but no healthy request emits a log line (the app logs only warnings and errors), so there is no screenshot of a trace that returns logs.
-- Real phone test, remaining part: iOS Safari is not done yet. On Android the Keycloak page, the peer-sees-alice check (the screenshots show `0 peers`) and the 60 s background test are not evidenced either (`§5.10`, checklist in `docs/DEPLOY.md`).
+- Real phone test, remaining part: iOS Safari is not done yet. On Android the Keycloak page and the 60 s background test are not evidenced either (`§5.10`, checklist in `docs/DEPLOY.md`).
 - UptimeRobot screenshots were retaken on 2026-12-25: both monitors Up for 2 days 20 hours, 100% over 24 h, 7 days and 30 days, 0 incidents. The monitors are only a few days old, so the 7-day and 30-day figures cover that period only.
 
 ### How to run and verify Phase 4
