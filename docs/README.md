@@ -1,6 +1,6 @@
 # Documentation index
 
-Start here to find the right document. The project root [`README.md`](../README.md) explains what the app is and how to run it locally.
+Start here to find the right document. The project root [`README.md`](../README.md) explains what the app is, how it works and how to run it locally.
 
 ## Run it in production (Google Cloud)
 
@@ -31,6 +31,10 @@ Start here to find the right document. The project root [`README.md`](../README.
 ## How each phase was built (historical)
 
 [`BUILD-PROMPT.md`](BUILD-PROMPT.md), [`PHASE-3.2-UI-BRIEF.md`](PHASE-3.2-UI-BRIEF.md), [`UI-IMPROVEMENT-BRIEF.md`](UI-IMPROVEMENT-BRIEF.md) and [`PHASE-4-BUILD-PROMPT.md`](PHASE-4-BUILD-PROMPT.md) are the instructions the builder worked from. They describe intent at the time, so [`STATUS.md`](STATUS.md) wins if they disagree.
+
+## The first version
+
+[`PROTOTYPE.md`](PROTOTYPE.md) describes the v0 JavaScript prototype that is still in the repository root.
 
 ## Load testing the app yourself
 

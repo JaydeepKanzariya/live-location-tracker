@@ -2,435 +2,313 @@
 
 Real-time location sharing. Signed-in users share their position from the browser and see every other signed-in user move on a map.
 
-**Kafka is the main path, not an add-on.** Every location update goes browser → Socket.IO → **Kafka** → consumers → browsers. The gateway never sends a location straight back out to other sockets. A marker only moves after its event has been written to Kafka and read back by a consumer.
+**Kafka is the main path, not an add-on.** Every location update goes browser → Socket.IO → **Kafka** → consumers → browsers. The gateway never sends a location straight back out to other sockets. Another user's marker moves only after the event has been written to Kafka and read back by a consumer. (Your own marker is drawn at once from your GPS fix; the status pill confirms when your update comes back through Kafka.)
 
 [![CI](https://github.com/JaydeepKanzariya/live-location-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/JaydeepKanzariya/live-location-tracker/actions/workflows/ci.yml)
 
-|                     |                                                                                |
-| ------------------- | ------------------------------------------------------------------------------ |
-| **Repository**      | https://github.com/JaydeepKanzariya/live-location-tracker                      |
-| **Demo video**      | _TODO: paste YouTube unlisted link_                                            |
-| **Live deployment** | https://app.livetrack.dev (v1, GCP VM, see [`docs/DEPLOY.md`](docs/DEPLOY.md)) |
+|                     |                                                           |
+| ------------------- | --------------------------------------------------------- |
+| **Live app**        | https://app.livetrack.dev (self-registration is off)      |
+| **Demo video**      | _TODO: paste YouTube unlisted link_                       |
+| **Repository**      | https://github.com/JaydeepKanzariya/live-location-tracker |
+| **Progress record** | [`docs/STATUS.md`](docs/STATUS.md)                        |
 
----
-
-## Project status
-
-This repository holds two versions side by side:
-
-| Version                       | Where                                                             | State                                                                                                                                                                                                                           | Run it                                        |
-| ----------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| **v0 prototype** (JavaScript) | `src/`, `public/`, `scripts/`, `test/`, root `docker-compose.yml` | **Complete.** Covers every assignment requirement and is the fallback submission. Most of this README describes it.                                                                                                             | [Setup](#setup)                               |
-| **v1** (TypeScript monorepo)  | `apps/`, `packages/`, `infra/`                                    | **In progress.** Phases 0–4 (foundations, auth + gateway, pipelines, frontend, UI polish, production-grade) are merged and **live at https://app.livetrack.dev**; Phase 5 (final README, demo video, fresh-clone test) remains. | [v1 development](#v1-development-in-progress) |
-
-- Plan: [`docs/plan/`](docs/plan/00-overview.md) (all of it in one file: [`docs/PLAN-COMPLETE.md`](docs/PLAN-COMPLETE.md))
-- Visual design rules: [`DESIGN.md`](DESIGN.md)
-- Current progress, verification results and known issues: [`docs/STATUS.md`](docs/STATUS.md)
-- Build instructions for each phase: [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md)
-- All documentation, by purpose: [`docs/README.md`](docs/README.md). Running it on Google Cloud: [`docs/GCP-VM.md`](docs/GCP-VM.md), [`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/RUNBOOK.md`](docs/RUNBOOK.md)
-
-When v1 reaches the same features as the prototype, the prototype moves to `legacy/` and this README switches to v1.
+![Live map, dark theme](docs/screenshots/phase-3.2/after-01-live-dark-desktop.png)
 
 ---
 
 ## Contents
 
-- [Project status](#project-status)
+- [What it does](#what-it-does)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
-- [Setup](#setup)
+- [Run it locally](#run-it-locally)
+- [Tests and CI](#tests-and-ci)
 - [Environment variables](#environment-variables)
 - [OIDC auth setup](#oidc-auth-setup)
 - [Socket event flow](#socket-event-flow)
 - [Kafka event flow](#kafka-event-flow)
-- [Database processor and write strategy](#database-processor-and-write-strategy)
-- [Handling disconnects, invalid data and duplicates](#handling-disconnects-invalid-data-and-duplicates)
+- [History writer and write strategy](#history-writer-and-write-strategy)
+- [Disconnects, invalid data and duplicates](#disconnects-invalid-data-and-duplicates)
+- [Production](#production)
 - [Design decisions and trade-offs](#design-decisions-and-trade-offs)
 - [Assumptions and limitations](#assumptions-and-limitations)
-- [v1 development (in progress)](#v1-development-in-progress)
+- [Future work](#future-work)
 
----
+## What it does
+
+- Sign in with OpenID Connect (Keycloak). Signing out ends the Keycloak session too.
+- Share your location, or use **Simulate movement loop** if you are sitting still.
+- See every other online user move on a Leaflet map. Stale and disconnected users are removed.
+- Replay your own stored history on a timeline, and delete it.
+- Dark and light themes, command palette, and a phone layout with a bottom sheet.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  B[Browser<br/>React + Leaflet + Socket.IO]
+  C[Caddy<br/>HTTPS, sticky sessions]
+  G[gateway x2<br/>Fastify + Socket.IO]
+  KC[Keycloak<br/>OIDC]
+  K[(Kafka)]
+  R[(Redis)]
+  H[history-writer]
+  P[presence-projector x2]
+  DB[(PostgreSQL<br/>TimescaleDB + PostGIS)]
+
+  B <--> C
+  C <--> G
+  C <--> KC
+  G <--> KC
+  G -- "produce, key = userId" --> K
+  K -- "one group per gateway: fan-out" --> G
+  K -- "group location-db-writer" --> H
+  K -- "group presence-projector" --> P
+  H --> DB
+  P --> R
+  G <--> R
+  G -- "history API" --> DB
 ```
- Browser (Leaflet + Socket.IO client)
-   │  1. login  ───────────────►  OIDC provider (Keycloak / Google / Auth0)
-   │  2. geolocation permission
-   │  3. emit "location:update" every N s  (session cookie authenticates the socket)
-   ▼
- ┌──────────────────────── Gateway  (npm run dev) ────────────────────────┐
- │ Socket.IO gateway: auth → validate → dedupe → rate-limit                │
- │        │ 4. produce (key = userId)                                       │
- │        ▼                                                                 │
- │   ┌─────────────────── Kafka topic: location-updates (3 partitions) ──┐ │
- │   └───────────┬──────────────────────────────────────────┬───────────┘ │
- │               │ 5. group broadcaster-<instance>          │             │
- │               ▼                                          │             │
- │   Broadcaster consumer → presence store                  │             │
- │        │ 6. io.emit("location:broadcast")                │             │
- └────────┼─────────────────────────────────────────────────┼─────────────┘
-          ▼                                                  │ 7. group location-db-writer
-   All signed-in browsers: markers move                      ▼
-                                          DB processor  (npm run processor, separate process)
-                                          batch + downsample → Postgres (or JSONL file)
-```
 
-The same topic is read by **two consumer groups**. Each group gets every message and keeps its own offsets:
+Three kinds of consumer read the same events, each with its own offsets:
 
-| Consumer group                                                          | Process      | Purpose                      | Scaling                                                                                                                         |
-| ----------------------------------------------------------------------- | ------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `<KAFKA_BROADCASTER_GROUP>-<INSTANCE_ID>`, e.g. `broadcaster-gateway-1` | gateway      | push live updates to sockets | **unique id per instance** → every gateway instance gets _every_ event (fan-out), because each instance holds different sockets |
-| `location-db-writer`                                                    | db-processor | persist history              | **shared id** → Kafka _splits_ the 3 partitions across processor instances (work queue)                                         |
+| Consumer group              | Service            | Purpose                          | Why this group shape                                                         |
+| --------------------------- | ------------------ | -------------------------------- | ---------------------------------------------------------------------------- |
+| `broadcaster-<INSTANCE_ID>` | each gateway       | push live updates to its sockets | a **unique id per gateway**, so every gateway gets every event (fan-out)     |
+| `location-db-writer`        | history-writer     | store history                    | a **shared id**, so Kafka splits the partitions between writers (work queue) |
+| `presence-projector`        | presence-projector | who is online, latest position   | a shared id, so replicas split the partitions                                |
 
-The two consumers don't depend on each other. If Postgres is slow or down, the map keeps updating; the DB processor falls behind and catches up later from its last committed offset.
+They do not depend on each other. If the database is slow or down, the map keeps updating, and the history writer catches up later from its last committed offset.
 
 ## Tech stack
 
-This table is the **v0 prototype**. v1 uses TypeScript, Fastify, Kafka 4.1 with the Confluent client, Redis, TimescaleDB + PostGIS and React; see [ADR summary](docs/plan/02-tech-stack.md).
-
-| Layer           | Choice                                                                                       |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| Backend         | Node.js 22+ (ESM), Express 5                                                                 |
-| Realtime        | Socket.IO 4                                                                                  |
-| Event streaming | Apache Kafka 3.9 (KRaft, no ZooKeeper) via **KafkaJS**                                       |
-| Auth            | OpenID Connect, Authorization Code + PKCE, via **openid-client v6**; **Keycloak 26** locally |
-| Sessions        | express-session (HttpOnly cookie), shared with the Socket.IO handshake                       |
-| Persistence     | PostgreSQL 16 (`pg`), with a "simulated" JSONL-file mode when there is no DB                 |
-| Frontend        | Plain HTML/CSS/JS modules, **Leaflet 1.9** + OpenStreetMap tiles                             |
-| Infra           | Docker Compose: Kafka, Kafka UI, Keycloak, Postgres                                          |
-| Tests           | `node:test` unit tests + a Socket.IO integration test                                        |
+| Layer           | Choice                                                                           |
+| --------------- | -------------------------------------------------------------------------------- |
+| Language        | TypeScript, Node.js ≥ 22.9, npm workspaces + Turborepo                           |
+| Gateway         | Fastify 5, Socket.IO 4                                                           |
+| Event streaming | Apache Kafka 4 (KRaft), `@confluentinc/kafka-javascript` with a KafkaJS fallback |
+| Auth            | OpenID Connect Authorization Code + PKCE (`openid-client` 6), Keycloak 26        |
+| Sessions, cache | Redis                                                                            |
+| History         | PostgreSQL with TimescaleDB and PostGIS, Drizzle migrations                      |
+| Frontend        | React 19, Vite, Leaflet, Zustand, TanStack Query, Tailwind 4, Radix, Motion      |
+| Contracts       | Zod schemas shared by server and browser                                         |
+| Observability   | OpenTelemetry, Tempo, Prometheus, Loki, Grafana                                  |
+| Delivery        | Docker (distroless), Caddy, GitHub Actions, Trivy, CodeQL, gitleaks, cosign      |
 
 ## Project structure
 
 ```
-── v0 prototype ─────────────────────────────────────────────────────────────
-├── docker-compose.yml           Kafka, Kafka UI, Keycloak, Postgres
-├── infra/keycloak/              realm import: client + test users alice/bob (shared with v1)
-├── public/                      frontend (served by the gateway)
-│   ├── index.html               login view + app view
-│   ├── app.js                   wiring: auth check, socket events, sidebar
-│   ├── map-view.js              Leaflet markers, trails, smooth movement, stale fading
-│   └── location-sharer.js       geolocation, send interval, ack + retry
-├── scripts/simulate-riders.js   publishes fake riders straight to Kafka (demo / load)
-├── src/
-│   ├── server.js                gateway entry point (HTTP + Socket.IO + producer + broadcaster)
-│   ├── config.js                every env var, with defaults
-│   ├── auth/                    oidc.js (login/callback/logout), session.js
-│   ├── events/                  location-event.js (event schema + validation), recent-ids.js (dedupe)
-│   ├── kafka/                   client.js (topic bootstrap), producer.js
-│   ├── realtime/                socket-gateway.js, broadcaster.js (consumer #1), presence.js
-│   ├── processors/              db-processor.js (consumer #2), write-planner.js, sinks.js
-│   └── db/                      schema.sql, pool.js, history-repo.js
-├── test/                        unit + integration tests
-│
-── v1 (in progress) ─────────────────────────────────────────────────────────
-├── apps/
-│   ├── gateway/                 Fastify OIDC BFF, Socket.IO gateway, plausibility & rate limits, broadcaster, GeoJSON history API
-│   ├── history-writer/          Kafka -> TimescaleDB batch writer (`location-db-writer`), Drizzle migrations, downsampling, DLQ
-│   ├── presence-projector/      Kafka -> Redis Lua presence view (`presence-projector`), compacted `user-last-location`, stale sweep
-│   ├── simulator/               synthetic rider generator (Phase 0 shell; expanded in Phase 4)
-│   └── web/                     React + Vite + Leaflet frontend ("Signal" design), Vitest unit tests, Playwright e2e
-├── packages/
-│   ├── contracts/               Zod schemas for Kafka events + Socket.IO payloads (single source of truth)
-│   ├── config/                  typed env loading with production guards
-│   ├── kafka/                   EventBus over @confluentinc/kafka-javascript (KafkaJS fallback), in-memory bus for tests
-│   ├── observability/           pino logger with coordinate redaction, OpenTelemetry trace headers
-│   └── tsconfig/                shared TypeScript settings
-├── infra/compose/               v1 Docker Compose (Kafka 4, Kafka UI, Keycloak, Redis, TimescaleDB + PostGIS) + smoke-test.sh
-├── .github/workflows/ci.yml     lint, typecheck, build, tests, infrastructure smoke test
-│
-── docs ─────────────────────────────────────────────────────────────────────
-├── DESIGN.md                    visual design rules
-└── docs/                        plan/, PLAN-COMPLETE.md, STATUS.md, BUILD-PROMPT.md
+apps/
+  gateway/              OIDC sign-in, Socket.IO, validation, rate limits, producer, broadcaster, history API
+  history-writer/       Kafka -> TimescaleDB batch writer, migrations, downsampling, dead-letter topic
+  presence-projector/   Kafka -> Redis presence view, compacted last location, stale sweep
+  web/                  React app, unit tests, Playwright end-to-end tests
+  simulator/            synthetic rider producer (skeleton only; load tests use infra/loadtest)
+packages/
+  contracts/            Zod schemas for Kafka events and Socket.IO payloads
+  config/               typed environment loading with production guards
+  kafka/                event bus over the Kafka client, plus an in-memory bus for tests
+  observability/        logger with coordinate redaction, metrics, tracing
+  tsconfig/             shared TypeScript settings
+infra/                  compose (dev and production), Caddy, Keycloak, Grafana, observability, deploy, load test
+docs/                   status, deploy guide, runbook, load test, plan
+src/ public/ scripts/ test/    the v0 JavaScript prototype, see docs/PROTOTYPE.md
 ```
 
-## Setup
-
-These steps run the **v0 prototype**. For v1, see [v1 development](#v1-development-in-progress).
+## Run it locally
 
 **You need:** Node.js ≥ 22.9 and Docker Desktop.
 
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Configure (the defaults already match docker-compose)
-cp .env.example .env
-
-# 3. Start Kafka, Kafka UI, Keycloak and Postgres
-docker compose up -d
-#    Keycloak takes ~30-60 s on first boot. Check: http://localhost:8080/realms/tracker
-
-# 4. Terminal A: gateway (HTTP + Socket.IO + Kafka producer + broadcaster consumer)
-npm run dev
-
-# 5. Terminal B: database processor (Kafka consumer #2)
-npm run processor
-
-# 6. Open http://localhost:3000
+cp .env.example .env          # defaults match the local Compose stack
+npm run v1:infra:up           # Kafka, Kafka UI, Keycloak, Redis, TimescaleDB + PostGIS
+npm run v1:build
+npm run v1:db:migrate         # one-shot database migration
 ```
 
-**Try it with two users.** Open `http://localhost:3000` in a normal window and log in as `alice` / `alice`. Open it again in an **incognito** window (or another browser) and log in as `bob` / `bob`. Click **Start sharing** in both windows. If you're sitting still, tick **Simulate walking** to see movement.
-
-**Optional extras**
+Then use one terminal for each service:
 
 ```bash
-npm run simulate -- --riders 10 --interval 2000   # 10 fake riders published straight to Kafka
-npm test                                          # unit + integration tests (no Docker needed)
+npm run dev -w @llt/gateway             # API + Socket.IO on :3000
+npm run dev -w @llt/presence-projector  # presence and stale sweep
+npm run dev -w @llt/history-writer      # Kafka -> TimescaleDB
+npm run dev -w @llt/web                 # open http://localhost:5173
 ```
 
-- Kafka UI at **http://localhost:8081** shows the `location-updates` topic, its partitions and messages, and both consumer groups with their lag.
-- Stop `npm run processor` for a minute while users keep sharing, then start it again. The lag in Kafka UI grows, then drops back to 0 as it catches up. Nothing is lost.
+**Try it with two users.** Sign in as `alice` / `alice` in one window and as `bob` / `bob` in an incognito window. Switch on **Share live location** in both. These accounts exist only in the local development realm.
 
-> Geolocation needs a _secure context_. `http://localhost` counts as secure. Any other host needs HTTPS.
+- Kafka UI at http://localhost:8081 shows the topics, messages and consumer-group lag.
+- Stop the history writer for a minute while users share, then start it again. Lag grows and then drains; the map never stops.
+- On Windows, `npm run v1:dev` can hang without starting the gateway. Use the separate terminals above.
+- Optional map tiles: put `VITE_ARCGIS_API_KEY=<key>` in `apps/web/.env.local` (gitignored). Without it the app uses Esri's older keyless tiles.
+- `npm run v1:infra:down` stops the stack.
+
+Geolocation needs a secure context. `http://localhost` counts; any other host needs HTTPS.
+
+## Tests and CI
+
+```bash
+npm run v1:format:check && npm run v1:lint && npm run v1:typecheck
+npm run v1:test                                        # unit tests, no Docker needed
+npm run test:integration -w @llt/gateway               # Testcontainers
+npm run test:integration -w @llt/history-writer
+npm run test:integration -w @llt/presence-projector
+npm run test:stack -w @llt/gateway                     # real Keycloak + Kafka, database outage drill
+npm run test:e2e                                       # Playwright: alice and bob through real Keycloak
+npm test                                               # v0 prototype tests
+```
+
+CI runs on every push and pull request to `main`: format, lint, typecheck, build, unit tests, dependency audit, secret scan, the integration suites, the full-stack suite on both Kafka drivers, the end-to-end suite, an infrastructure smoke test, and a Docker build with a Trivy scan. CodeQL runs separately. On `main`, images are pushed to GHCR with an SBOM and signed with cosign.
 
 ## Environment variables
 
-All variables are in [`.env.example`](.env.example). The prototype reads them in [`src/config.js`](src/config.js); v1 reads them in [`packages/config`](packages/config/src/index.ts). The table below lists the ones the prototype uses. `.env.example` also has v1-only settings (Redis, Kafka driver and extra topics, session encryption key, timing values, OpenTelemetry), each with a comment.
+All variables, with comments, are in [`.env.example`](.env.example) (local) and [`.env.production.example`](.env.production.example) (production). They are validated at start-up by [`packages/config`](packages/config/src/index.ts). The main ones:
 
-| Variable                                             | Default                                                         | Purpose                                                            |
-| ---------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `PORT`                                               | `3000`                                                          | HTTP port                                                          |
-| `APP_BASE_URL`                                       | `http://localhost:3000`                                         | Public URL; redirect URI = `${APP_BASE_URL}/auth/callback`         |
-| `INSTANCE_ID`                                        | hostname                                                        | Unique per gateway; suffix of the broadcaster consumer group       |
-| `SESSION_SECRET`                                     | dev value                                                       | Signs the session cookie. **Required in production**               |
-| `SESSION_MAX_AGE_MS`                                 | `28800000` (8 h)                                                | Session lifetime; sockets are cut off once it expires              |
-| `OIDC_ISSUER_URL`                                    | local Keycloak realm                                            | OIDC issuer (discovery via `/.well-known/openid-configuration`)    |
-| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET`              | `location-tracker` / `location-tracker-secret`                  | Confidential client credentials                                    |
-| `OIDC_SCOPES`                                        | `openid profile email`                                          | Requested scopes                                                   |
-| `OIDC_ALLOW_INSECURE`                                | `true` outside production                                       | Allow an `http://` issuer (local Keycloak only)                    |
-| `KAFKA_BROKERS`                                      | `localhost:9092`                                                | Comma-separated brokers                                            |
-| `KAFKA_TOPIC`                                        | `location-updates`                                              | Topic name                                                         |
-| `KAFKA_TOPIC_PARTITIONS`                             | `3`                                                             | Partitions created on first start                                  |
-| `KAFKA_BROADCASTER_GROUP`                            | `broadcaster` in `.env.example` (`socket-broadcaster` if unset) | Broadcaster group prefix; the full id is `<prefix>-<INSTANCE_ID>`  |
-| `KAFKA_DB_WRITER_GROUP`                              | `location-db-writer`                                            | DB processor group                                                 |
-| `KAFKA_SSL`, `KAFKA_SASL_*`                          | off                                                             | For managed Kafka (Confluent, Aiven, Redpanda Cloud)               |
-| `LOCATION_MIN_INTERVAL_MS`                           | `1000`                                                          | Server-side rate limit per user                                    |
-| `LOCATION_STALE_AFTER_MS`                            | `30000`                                                         | A user with no update for this long is removed from the map        |
-| `LOCATION_STALE_SWEEP_MS`                            | `5000`                                                          | How often the stale check runs                                     |
-| `LOCATION_MAX_CLOCK_SKEW_MS`                         | `60000`                                                         | Reject client timestamps further than this from server time        |
-| `DATABASE_URL`                                       | local Postgres                                                  | **Leave empty to simulate persistence** (writes to `HISTORY_FILE`) |
-| `HISTORY_FILE`                                       | `data/location-history.jsonl`                                   | Output file for simulated persistence                              |
-| `DB_BATCH_MAX_SIZE`                                  | `500`                                                           | Max rows per DB write                                              |
-| `HISTORY_MIN_DISTANCE_M` / `HISTORY_MIN_INTERVAL_MS` | `10` / `30000`                                                  | History downsampling thresholds                                    |
+| Variable                                                  | Purpose                                                                 |
+| --------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `APP_BASE_URL`                                            | Public URL; the redirect URI is `${APP_BASE_URL}/auth/callback`         |
+| `CORS_ALLOWED_ORIGINS`                                    | Origins allowed for the socket handshake and state-changing requests    |
+| `TRUST_PROXY`                                             | Proxy hop count behind Caddy; `false` when clients connect directly     |
+| `INSTANCE_ID`                                             | Unique per gateway; part of the broadcaster consumer group id           |
+| `SESSION_SECRET`, `SESSION_ENCRYPTION_KEY`                | Session signing and refresh-token encryption; must be set in production |
+| `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | Identity provider                                                       |
+| `KAFKA_BROKERS`, `KAFKA_DRIVER`                           | Brokers, and `confluent` or `kafkajs`                                   |
+| `REDIS_URL`, `DATABASE_URL`                               | Redis and TimescaleDB                                                   |
+| `LOCATION_*`                                              | Send interval, rate limit, staleness, speed check                       |
+| `HISTORY_MIN_DISTANCE_M`, `HISTORY_MIN_INTERVAL_MS`       | History downsampling (10 m, 30 s)                                       |
 
 ## OIDC auth setup
 
-**Flow:** Authorization Code with PKCE, using a confidential client ([`src/auth/oidc.js`](src/auth/oidc.js)).
+**Flow:** Authorization Code with PKCE (`S256`) and a confidential client. The gateway is the OAuth client; the browser never sees a token.
 
-1. `GET /auth/login` creates a PKCE `code_verifier`, a `state` and a `nonce`, saves them in the session, and redirects to the provider's authorize endpoint.
-2. The user signs in at the provider. The provider redirects to `GET /auth/callback?code=…&state=…`.
-3. The server exchanges the code for tokens, sending the `code_verifier`. openid-client checks `state`, `nonce`, and the ID-token signature, issuer and audience.
-4. The session is **regenerated** to prevent session fixation. It then stores `user = { id: sub, name, email }` plus the ID token, which is only used as `id_token_hint` at logout.
-5. `GET /auth/logout` destroys the local session and redirects to the provider's `end_session_endpoint` (RP-initiated logout), so the SSO session ends too.
+1. `GET /auth/login` creates the `state`, `nonce` and PKCE verifier and redirects to Keycloak.
+2. Keycloak redirects back to `GET /auth/callback`. The gateway checks them, exchanges the code and creates a session in Redis.
+3. The browser gets only an `HttpOnly`, `SameSite=Lax` session cookie (`__Host-` prefixed and `Secure` in production). Refresh tokens are stored in Redis, encrypted with AES-256-GCM.
+4. `GET /auth/me` returns the signed-in user. `POST /auth/logout` ends the local session and the Keycloak session.
 
-**Token and session handling.** The browser only ever holds an **HttpOnly, SameSite=Lax session cookie**. Tokens never reach JavaScript. Access and refresh tokens are not stored because the app doesn't call any API on the user's behalf; it only needs the user's verified identity. The user id used everywhere is the OIDC `sub` claim.
+**Local setup needs no account.** `npm run v1:infra:up` imports [`infra/keycloak/tracker-realm.json`](infra/keycloak/tracker-realm.json): realm `tracker`, client `location-tracker`, users `alice` and `bob`.
 
-**Keycloak (default, no account needed).** `docker compose up` imports [`infra/keycloak/tracker-realm.json`](infra/keycloak/tracker-realm.json):
+**Production** uses [`tracker-realm.prod.template.json`](infra/keycloak/tracker-realm.prod.template.json): registration off, brute-force protection, a 12-character password policy and HTTPS-only redirect URIs. The admin console is blocked publicly.
 
-- realm `tracker`, confidential client `location-tracker` (PKCE S256 required), redirect URI `http://localhost:3000/auth/callback`
-- users `alice/alice` and `bob/bob`; self-registration is enabled too
-- admin console: http://localhost:8080 (`admin` / `admin`)
-
-**Other providers.** Only env vars change:
-
-| Provider | `OIDC_ISSUER_URL`             | Register redirect URI                                                                           |
-| -------- | ----------------------------- | ----------------------------------------------------------------------------------------------- |
-| Google   | `https://accounts.google.com` | Google Cloud Console → Credentials → OAuth client (Web) → `http://localhost:3000/auth/callback` |
-| Auth0    | `https://<tenant>.auth0.com/` | Application → Allowed Callback URLs; add `http://localhost:3000` to Allowed Logout URLs         |
-
-Set `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET` from the provider. Google has no `end_session_endpoint`, so logout there only clears the app session.
-
-**How auth reaches the socket.** The **same** `express-session` middleware runs on the Socket.IO handshake (`io.engine.use(sessionMiddleware)`). An `io.use()` guard rejects the connection with `unauthorized` if the session has no user. Otherwise it puts `session.user` on `socket.data.user`. From then on:
-
-- the server **never reads a user id from the client payload**; the event's `userId` always comes from the session (there's a test for this)
-- each socket joins room `user:<sub>`, so presence is tracked **per user, not per socket**. Two tabs are one user.
-- each event checks whether the session has expired; if it has, the server emits `auth:expired` and disconnects the socket
+**Sockets** are authenticated with the same session cookie during the handshake, with an `Origin` check and a per-IP limit. The `userId` on every event comes from the session. The payload schema is strict, so a client that sends its own `userId` is rejected.
 
 ## Socket event flow
 
-| Direction       | Event                | Payload                                                                       | Notes                                                                            |
-| --------------- | -------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| server → client | `session:ready`      | `{ user, settings }`                                                          | sent after the handshake is authenticated                                        |
-| server → client | `presence:snapshot`  | `[location…]`                                                                 | everyone currently on the map, so a new tab isn't empty                          |
-| client → server | `location:update`    | `{ eventId, lat, lng, accuracy, heading, speed, clientTs, source }` + **ack** | ack is `{ ok, partition, offset }`, `{ ok, duplicate }` or `{ ok:false, error }` |
-| client → server | `location:stop`      | –                                                                             | user stopped sharing; publishes a `user.offline` event                           |
-| server → client | `location:broadcast` | `{ userId, displayName, lat, lng, …, kafka:{partition, offset} }`             | sent **from the Kafka consumer**, not from the handler that received the update  |
-| server → client | `user:offline`       | `{ userId, reason }`                                                          | `stopped-sharing`, `disconnected` or `stale`                                     |
-| server → client | `auth:expired`       | –                                                                             | client redirects to login                                                        |
+| Direction       | Event               | Payload                                                                                | Notes                                                                          |
+| --------------- | ------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| server → client | `session:ready`     | `{ user, settings }`                                                                   | timings come from the server                                                   |
+| server → client | `presence:snapshot` | list of current positions                                                              | so a new tab is not empty                                                      |
+| client → server | `location:update`   | `{ eventId, lat, lng, accuracyM, headingDeg, speedMps, occurredAt, source }` + **ack** | ack: `{ ok, partition, offset }`, `{ ok, duplicate }` or `{ ok: false, code }` |
+| client → server | `sharing:stop`      | none                                                                                   | publishes `presence.offline`                                                   |
+| server → client | `location:batch`    | list of positions                                                                      | sent **from the Kafka consumer**, batched every 150 ms                         |
+| server → client | `user:offline`      | `{ userId, reason }`                                                                   | `stopped`, `disconnected` or `stale`                                           |
+| server → client | `auth:expired`      | none                                                                                   | session ended; sign in again                                                   |
+| server → client | `server:draining`   | none                                                                                   | the gateway is restarting; the client reconnects                               |
 
-**Send frequency.** `watchPosition` keeps the latest GPS fix. A timer (2, 3, 5 or 10 s; default 3 s) sends it only if the user moved at least 2 m, or if 10 s have passed since the last send (a heartbeat). So load is predictable (≈ users ÷ interval events per second) however chatty the device GPS is, and a stationary user still doesn't go stale (30 s). The server also enforces at most 1 update per second per user. 3 s is a common compromise for rider apps: smooth enough on a map, cheap on battery and bandwidth.
+**Send frequency.** The client sends about every 3 s while you move and a heartbeat every 15 s while you stand still. The server allows 1 update per second per user (burst of 3). A peer's marker fades after 25 s without an update and is removed after 35 s.
 
 ## Kafka event flow
 
-**Topic** `location-updates`, 3 partitions, 24 h retention (docker-compose).
+| Topic                  | Contents                                                | Retention or policy              |
+| ---------------------- | ------------------------------------------------------- | -------------------------------- |
+| `location-updates`     | `location.updated` events                               | 24 h locally, 72 h in production |
+| `presence-events`      | `presence.online`, `presence.offline`, `presence.stale` | time-based                       |
+| `user-last-location`   | latest position per user                                | compacted                        |
+| `location-updates.dlq` | records that could not be processed, with error headers | 14 days                          |
 
-**Message key = `userId`.** Kafka hashes the key to choose a partition, so all of one user's events go to the same partition **in order**, and different users spread across partitions. Ordering per user is all we need; no ordering across users is required.
-
-**Event schema** (`schemaVersion: 1`, defined once in [`src/events/location-event.js`](src/events/location-event.js)):
+The message key is the `userId`, so one user's events stay **in order** in one partition while users spread across partitions.
 
 ```json
 {
   "schemaVersion": 1,
   "type": "location.updated",
   "eventId": "3f0c…",
+  "occurredAt": 1764050000000,
+  "receivedAt": 1764050000040,
   "userId": "<oidc sub>",
   "displayName": "Alice Rider",
-  "lat": 19.07,
-  "lng": 72.87,
-  "accuracy": 12,
-  "heading": 90,
-  "speed": 1.4,
-  "source": "gps",
-  "clientTs": 1764050000000,
-  "serverTs": 1764050000040,
-  "gatewayInstance": "gateway-1"
+  "position": { "lat": 19.07, "lng": 72.87, "accuracyM": 12, "headingDeg": 90, "speedMps": 1.4 },
+  "source": "gps"
 }
 ```
 
-A second type, `user.offline`, goes on the **same topic with the same key**, so it is ordered after that user's last location.
+The ack is returned only after Kafka has stored the event. Trace context travels in Kafka headers, so one update can be followed from the socket to the database in Tempo.
 
-**Producer** ([`src/kafka/producer.js`](src/kafka/producer.js)): `acks: -1` (all in-sync replicas) and gzip. The socket ack returns `{partition, offset}` only **after** Kafka has stored the event, and the UI shows it (`Last Kafka write: partition 1, offset 42`).
+## History writer and write strategy
 
-**Consumer #1, broadcaster** ([`src/realtime/broadcaster.js`](src/realtime/broadcaster.js)): `eachMessage`, `maxWaitTimeInMs: 100` for low latency, `fromBeginning: false` because live view only needs new positions. Each event is parsed and validated, deduplicated, applied to the presence store (out-of-order events are dropped), and then emitted to the `authenticated` room.
+The history writer is a separate service in consumer group `location-db-writer`.
 
-**Consumer #2, DB processor**: see the next section.
+**Why not write to the database inside the socket handler?** 1,000 users sending every 3 s is about 333 writes a second. Writing inline ties map latency to database latency, has no buffer during an outage and stores many near-identical points.
 
-**Proof that the map is driven by Kafka:** `npm run simulate` writes fake riders **straight to the topic**, with no socket involved, and they appear on every map.
+**What it does instead:**
 
-## Database processor and write strategy
+1. Reads **batches** from Kafka and writes each batch in one transaction.
+2. **Downsamples:** a point is kept only if the user moved at least 10 m or 30 s have passed.
+3. Updates the latest-position row **once per user per batch**.
+4. Is **idempotent**: inserts use `ON CONFLICT DO NOTHING` and the latest position only moves forward.
+5. **Commits offsets after the database commit**, so a crash replays the batch without duplicating rows.
+6. On a database outage it **pauses the partition** and retries with backoff; bad records go to the dead-letter topic.
 
-`npm run processor` → [`src/processors/db-processor.js`](src/processors/db-processor.js), a separate process in consumer group `location-db-writer`.
+`location_history` is a TimescaleDB hypertable with one-day chunks, compression after 2 days and 30-day retention. `GET /api/locations/history` returns your own trail as GeoJSON; `DELETE /api/locations/history` erases it.
 
-**Why not write to the DB on every socket event?** 1,000 riders each sending every 3 s is ~333 writes/s, or ~29 M rows/day. Each write is a round trip, a transaction, an index update and WAL. Doing that inline in the socket handler:
+![History playback](docs/screenshots/phase-3.2/after-09-playback-mid.png)
 
-- couples live latency to DB latency: a slow DB makes the map lag
-- has no buffer: a DB outage means updates are lost or handlers pile up
-- stores lots of near-duplicate points (a parked phone sending the same spot every 3 s)
+## Disconnects, invalid data and duplicates
 
-**What the processor does instead:**
+| Case                              | Handling                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------------- |
+| Unauthenticated socket            | handshake rejected                                                                        |
+| Session expires or user signs out | `auth:expired`, socket disconnected on every gateway                                      |
+| Malformed or out-of-range data    | rejected by a strict schema; `INVALID_PAYLOAD`                                            |
+| Old or future timestamps          | rejected (more than 60 s)                                                                 |
+| Impossible jump                   | rejected if the implied speed is over 300 m/s                                             |
+| Too many updates                  | per-user rate limit in Redis, shared across tabs and gateways                             |
+| Duplicate send                    | `eventId` remembered in Redis; acked as `duplicate` and not published again               |
+| Kafka redelivery                  | database unique key; the broadcaster ignores older events                                 |
+| Tab closed or network lost        | after a 5 s grace period, `presence.offline` is published if the user has no other socket |
+| Gateway or client dies silently   | the stale sweep publishes `presence.stale` after 30 s                                     |
+| Bad record on a topic             | sent to the dead-letter topic; the consumer carries on                                    |
+| Kafka or Redis unavailable        | ack `UNAVAILABLE`, the client backs off; `/readyz` reports not ready                      |
 
-1. **Micro-batches from Kafka.** `minBytes: 16 KB`, `maxWaitTimeInMs: 2000`: the broker holds a fetch until it has 16 KB or 2 s have passed. One batch becomes one multi-row `INSERT` (chunks of `DB_BATCH_MAX_SIZE`), not N inserts.
-2. **Downsamples history** ([`write-planner.js`](src/processors/write-planner.js)). A point is kept only if the user moved ≥ 10 m **or** ≥ 30 s passed since the last kept point. A stationary user goes from ~20 rows/min to 2.
-3. **Collapses the latest position.** `user_last_location` gets **one upsert per user per batch**, however many events arrived.
-4. **Is idempotent.** `location_history.event_id` is `UNIQUE` and inserts use `ON CONFLICT DO NOTHING`. The upsert only moves forward in time (`WHERE recorded_at < EXCLUDED.recorded_at`).
-5. **Commits offsets after the write** (`eachBatchAutoResolve: false`). Each batch is written in a transaction, then `resolveOffset` and commit. If it crashes before the commit, Kafka re-delivers the batch and step 4 makes the replay harmless. That's at-least-once delivery with effectively-once storage. The downsampling state only moves forward after a successful write, so a retried batch is planned exactly the same way.
-6. **Catches up after an outage.** Kafka keeps 24 h, so if Postgres is down the processor builds lag and catches up later. Live tracking isn't affected.
+## Production
 
-**Tables** ([`src/db/schema.sql`](src/db/schema.sql), applied automatically):
+The app runs on one GCP VM (4 vCPU, 16 GB) with Docker Compose: Caddy with automatic HTTPS, two gateways, one history writer, two presence projectors, Kafka, Redis, TimescaleDB, Keycloak and the observability stack. Only ports 80 and 443 are public.
 
-- `location_history`: append-only trail, index `(user_id, recorded_at DESC)`, with the Kafka partition and offset stored for traceability
-- `user_last_location`: one row per user
+- **Deploys** run from a manual, approval-gated GitHub Actions workflow that verifies image signatures, rolls one gateway at a time and **rolls back automatically** on failure (demonstrated on the live system).
+- **Load test** with 1,000 concurrent sockets: 0 failed users, end-to-end latency **p50 108 ms, p99 185 ms**. Details and drills: [`docs/LOAD-TEST.md`](docs/LOAD-TEST.md).
+- **External checks:** SSL Labs A+, security headers A+, and two uptime monitors.
+- **Operations:** nightly database backups with a tested restore, 4 Grafana dashboards and 9 alert rules.
 
-**Simulated mode.** With `DATABASE_URL` empty, the same pipeline appends rows to `data/location-history.jsonl`. The UI's **Show my stored history** button reads `GET /api/history`, which needs Postgres; it draws your persisted trail as a dashed yellow line.
+![Grafana live overview](docs/screenshots/phase-4/grafana-1-live-overview.png)
 
-**Scaling further** (designed, not built): partition `location_history` by day (native partitioning or TimescaleDB) and drop old partitions; replace multi-row INSERT with `COPY`; move cold history to object storage.
-
-## Handling disconnects, invalid data and duplicates
-
-| Case                                    | Handling                                                                                                                                                                                                                                          |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unauthenticated socket                  | Handshake rejected (`unauthorized`); the client redirects to login                                                                                                                                                                                |
-| Session expires while connected         | `auth:expired`, socket disconnected                                                                                                                                                                                                               |
-| Malformed or out-of-range data          | `validateClientLocation`: UUID `eventId`; lat/lng ranges; rejects `0,0`; timestamp within ±60 s; optional numeric fields range-checked; `source` allow-listed; Socket.IO `maxHttpBufferSize` 10 KB. Rejections are returned in the ack and logged |
-| Bad message on the topic                | Every consumer re-validates (`parseKafkaEvent`) and skips it rather than crashing                                                                                                                                                                 |
-| Too-frequent updates                    | Per-**user** rate limit (opening many tabs doesn't get around it)                                                                                                                                                                                 |
-| Duplicate from a client retry           | If no ack arrives in 5 s, the client resends **the same `eventId`**. The gateway remembers recent ids per user and acks `duplicate: true` without publishing                                                                                      |
-| Duplicate from Kafka redelivery         | Broadcaster: per-user recent-id memory plus "ignore if older than current". DB: `UNIQUE(event_id)`                                                                                                                                                |
-| Out-of-order events                     | Presence store ignores events older than the current one; the DB upsert only moves forward                                                                                                                                                        |
-| Tab closed or network lost              | After a **5 s grace period** (covers page reloads), if the user has no other sockets, a `user.offline` event is published and markers disappear everywhere                                                                                        |
-| Gateway crashed (no offline event sent) | Stale sweep: no update in 30 s → removed and `user:offline {reason: stale}`. The client also fades quiet markers after 15 s and removes them after 35 s as a backstop                                                                             |
-| Kafka unavailable                       | Publish fails → ack `{ok:false, retryable:true}`, the event id is released so a retry works, `/healthz` returns 503                                                                                                                               |
+Guides: [create the VM](docs/GCP-VM.md), [first deploy](docs/DEPLOY.md), [runbook](docs/RUNBOOK.md). Evidence images are in [`docs/screenshots/phase-4/`](docs/screenshots/phase-4/).
 
 ## Design decisions and trade-offs
 
-- **Why Kafka here?** Location data is high-volume, append-only and read by several independent consumers (live map, history, and later ETA, geofencing, analytics). Kafka absorbs bursts, keeps events for replay, lets each consumer go at its own speed, and lets new consumers be added without touching the gateway. Rider and customer tracking apps work this way: driver apps stream GPS into a log, and separate services fan it out to the customer's screen, the dispatch system and storage.
-- **Why not broadcast directly from the socket handler?** It would be lower latency (~5–50 ms saved), but then Kafka would only be a side-channel. Going through Kafka means every instance sees the same ordered stream, a multi-instance deployment needs no Redis adapter, and what you see on the map is exactly what was stored.
-- **Why sessions instead of passing a JWT to the socket?** Same-origin app, HttpOnly cookie, no token in JS, logout and expiry handled in one place. To scale out, use a shared session store (Redis or Postgres).
-- **Why a broadcaster group per instance?** It's pub/sub semantics: every instance must push to its own sockets. The cost is that every instance reads the whole topic. At very large scale you'd shard sockets by region or partition.
-- **Why gzip and `acks=-1`?** Durability before we tell the client "accepted". Latency costs a few ms.
-- **Trade-off:** a restarted gateway starts with an empty presence map (`fromBeginning:false`) and fills up within one send interval (≤10 s heartbeat). A compacted "latest position" topic could fix this; it's left out to keep things simple.
-
-## Deployment
-
-Kafka is the hard part to host. Options:
-
-- **Gateway + processor**: Render, Railway or Fly.io (two services from this repo: `npm start` and `npm run processor`). Set `NODE_ENV=production`, `SESSION_SECRET`, `APP_BASE_URL=https://…`.
-- **Kafka**: a managed cluster (Confluent Cloud, Aiven, Redpanda Cloud). Set `KAFKA_BROKERS`, `KAFKA_SSL=true` and `KAFKA_SASL_*`.
-- **OIDC**: Auth0 or Google (add the production redirect URI). **Postgres**: Neon, Supabase or Render.
-- Use a single gateway instance unless you add a shared session store (see limitations).
+- **Why Kafka?** Location data is high-volume and append-only, and several consumers need it at their own speed. New ones (ETA, geofencing) can be added without touching the gateway.
+- **Why not broadcast from the socket handler?** It would save a little latency, but Kafka would become a side-channel. Going through Kafka gives every gateway the same ordered stream.
+- **Redis adapter only for control events.** Logout and session expiry cross gateways through Redis; locations travel only through Kafka.
+- **Server-side sessions instead of a token in the browser.** No token reaches JavaScript, and logout takes effect at once.
+- **One VM, one Kafka broker.** Cheap and simple for a student project, but it is a single point of failure. Production at scale needs 3 brokers with `min.insync.replicas=2`.
 
 ## Assumptions and limitations
 
-- **Session store is in memory** (express-session MemoryStore). Fine for one gateway instance; restarting it logs everyone out. Multiple instances need `connect-redis` or `connect-pg-simple`.
-- **Everyone who is signed in sees everyone else.** There are no groups, friends or rider↔customer pairing. In a real app the broadcaster would emit to per-trip rooms instead of `authenticated`.
-- The `presence:snapshot` comes from each instance's in-memory view; after a gateway restart it fills up within ~10 s.
-- Dedupe memories are bounded and in memory (last 200 ids per user). The DB's unique constraint is the final safeguard.
-- Single-broker Kafka with replication factor 1 is for local development only. Production needs 3 brokers with `min.insync.replicas=2`.
-- Browser geolocation accuracy depends on the device (desktop Wi-Fi location can be hundreds of metres off). Use **Simulate walking** to show movement in a demo.
-- Background tabs throttle timers, so a backgrounded tab may send less often (the stale logic handles this).
-- OSM public tiles are for low-volume demos only (see their tile usage policy).
-- In the **prototype**, tests cover validation, dedupe, presence, write planning and the authenticated socket path using an in-memory producer; Kafka, Keycloak and Postgres paths are checked manually. **v1** has full automated Testcontainers integration suites (`@llt/gateway`, `@llt/history-writer`, `@llt/presence-projector`) and full-stack Compose tests (`test:stack`) covering real Kafka, Keycloak, Redis, and TimescaleDB + PostGIS.
-- The prototype's `docker-compose.yml` and v1's `infra/compose/docker-compose.yml` use the same ports (9092, 8080, 8081, 5432). Run only one stack at a time (`docker compose down` the other first).
+- Every signed-in user sees every other signed-in user. There are no groups or rider-to-customer pairing.
+- **Phones share only while the app is open on screen.** Mobile browsers suspend background tabs; the app catches up on return and says so.
+- Tested by hand on desktop Chrome and Android Chrome. **iOS Safari has not been tested.**
+- Desktop location comes from Wi-Fi and can be hundreds of metres off. Use **Simulate movement loop** for a demo.
+- Kafka runs with replication factor 1, and the observability stack shares the VM.
+- Erasing history does not remove events still held in Kafka until retention expires.
+- The speed check can reject real movement for up to 60 s after a bad first fix or a long hidden-tab gap.
+- The full list, with causes, is under "Known Limits" in [`docs/STATUS.md`](docs/STATUS.md).
 
-## v1 development (in progress)
+## Future work
 
-v1 rebuilds the same system as a TypeScript monorepo with production-grade pieces: Fastify, Redis-backed sessions and presence, TimescaleDB + PostGIS history, a React + Leaflet frontend, OpenTelemetry and full test levels. The plan is in [`docs/plan/`](docs/plan/00-overview.md) and progress in [`docs/STATUS.md`](docs/STATUS.md).
+Viewport-scoped fan-out with H3 cells, Protobuf with a schema registry, multi-broker Kafka, Kubernetes, and a "people near me" view. Effort and reasons for deferring are in [`docs/STATUS.md`](docs/STATUS.md).
 
-| Phase                 | Scope                                                                           | State                                                                                                                                                                                                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0 · Foundations       | workspace, shared packages, Compose infra, CI                                   | **Done** (PR #0 / `6787cb6`; CI green)                                                                                                                                                                                                                                              |
-| 1 · Auth + gateway    | OIDC BFF, Socket.IO auth, validation, dedupe, rate limit, producer, broadcaster | **Done** (PR #1 / `68b83c1`; CI green)                                                                                                                                                                                                                                              |
-| 2 · Pipelines         | history-writer, presence-projector, DLQ, history API, hardening                 | **Done** (PR #2 / `ab3ce63`; hardening PR #3 / `b7705f0`)                                                                                                                                                                                                                           |
-| 3 · Frontend          | React + Vite + Leaflet, the "Signal" design                                     | **Done** (PR #4 / `ebdc20f`)                                                                                                                                                                                                                                                        |
-| 3.1 / 3.2 · UI polish | login page, heartbeat worker, Keycloak theme, history playback                  | **Done** (PR #6 / `4365eae`; PRs #12, #13 / `f75b2d7`)                                                                                                                                                                                                                              |
-| 4 · Production-grade  | tracing, dashboards, Docker images, HTTPS deploy, load test                     | **Done and live** at https://app.livetrack.dev: signed CD with automatic rollback (demonstrated), 1,000-socket load test ([`docs/LOAD-TEST.md`](docs/LOAD-TEST.md)), SSL Labs A+ and security-headers A+ ([`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/RUNBOOK.md`](docs/RUNBOOK.md)) |
-| 5 · Ship              | final README, demo                                                              | Planned                                                                                                                                                                                                                                                                             |
+---
 
-**Commands** (npm workspaces + Turborepo; Node ≥ 22.9):
-
-```bash
-npm install
-npm run v1:build                                       # build all packages and apps
-npm run v1:typecheck
-npm run v1:lint
-npm run v1:format:check
-npm run v1:test                                        # unit tests (no Docker needed)
-
-npm run test:integration -w @llt/gateway               # Testcontainers: Redis + TimescaleDB
-npm run test:integration -w @llt/history-writer        # Testcontainers: TimescaleDB + PostGIS
-npm run test:integration -w @llt/presence-projector    # Testcontainers: Redis
-
-npm run v1:infra:up                                    # Kafka 4, Kafka UI, Keycloak, Redis, TimescaleDB + PostGIS
-npm run v1:infra:smoke                                 # checks topics (partitions/retention/compaction), Keycloak, Redis, Postgres, Kafka UI
-npm run v1:db:migrate                                  # one-shot Drizzle migration (Timescale + PostGIS)
-npm run test:stack -w @llt/gateway                     # real Keycloak + Kafka + workers + 60s DB outage + Kafka UI lag
-npm run test:e2e                                       # Playwright: alice + bob through real Keycloak; needs infra up, v1:build and v1:db:migrate first
-npm run v1:infra:down
-```
-
-**Run the v1 app locally** (after `npm run v1:infra:up` and `npm run v1:db:migrate`; `.env` copied from `.env.example`, where `APP_BASE_URL` is `http://localhost:5173`). Use one terminal each:
-
-```bash
-npm run dev -w @llt/gateway             # API + Socket.IO on :3000
-npm run dev -w @llt/presence-projector  # Redis presence + stale sweep
-npm run dev -w @llt/history-writer      # Kafka -> TimescaleDB
-npm run dev -w @llt/web                 # open http://localhost:5173
-```
-
-In dev, Vite serves the app on `:5173` and proxies `/auth`, `/api` and `/socket.io` to the gateway on `:3000`, so the browser sees a single origin and the HttpOnly session cookie stays first-party. Sign in as `alice` / `alice` in one window and `bob` / `bob` in an incognito window, then switch on **Share live location** in each.
-
-Basemap tiles: to use ArcGIS Static Basemap Tiles locally, put `VITE_ARCGIS_API_KEY=<key>` in the gitignored `apps/web/.env.local`. Without it the app falls back to the legacy Esri tiles. In production the key comes from `ARCGIS_API_KEY` in `.env.production` and is served at runtime by Caddy, never baked into an image.
-
-On Windows, `npm run v1:dev` (turbo) can hang silently without starting the gateway. Use the one-terminal-per-app commands above instead.
-
-CI (`.github/workflows/ci.yml`) runs on every push and PR to `main`: format check, lint, typecheck, build, a production dependency audit, v1 unit tests, prototype safety-net tests, gitleaks secret scanning, all three Testcontainers integration suites, the full-stack Compose suite on both Kafka drivers (`confluent` and `kafkajs`), the Playwright e2e suite against the real stack, the infrastructure smoke test, and a Docker build + Trivy scan of every image. CodeQL runs in its own workflow. On `main` only, after every test and scan job passes, the images are pushed to GHCR, given an SBOM and signed with cosign. Production deploys run from the manual, approval-gated `deploy.yml` workflow.
-
-Key v1 rules (from [`docs/BUILD-PROMPT.md`](docs/BUILD-PROMPT.md)):
-
-- Kafka is the only path to other users' screens.
-- `userId` always comes from the authenticated session.
-- Kafka offsets are committed only after the database transaction commits.
-- The history writer is a separate process in consumer group `location-db-writer`; each gateway uses its own broadcaster group.
+Visual design rules: [`DESIGN.md`](DESIGN.md) · Security policy: [`SECURITY.md`](SECURITY.md) · All documents: [`docs/README.md`](docs/README.md) · [MIT licence](LICENSE)

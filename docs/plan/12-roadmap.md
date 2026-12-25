@@ -4,6 +4,8 @@
 
 The current JS prototype **stays untouched and working** the whole time. It is the safety net: if v1 slips, the prototype already meets the MUST tier. v1 is built in `apps/` and `packages/` next to it. When v1 reaches parity (end of week 3), the prototype is tagged `v0-prototype` and moved to `legacy/` (or deleted from `main`, but kept in git history).
 
+> **Outcome (2026-12-25):** weeks 0 to 4 are done and v1 is live; week 5 is in progress. The prototype was **not** moved to `legacy/`; it stays in the repository root as a fallback. This page is the original plan, and [`../STATUS.md`](../STATUS.md) records what happened.
+
 ## Timeline
 
 | Week | Dates | Goal | Deliverables | Exit criteria |
