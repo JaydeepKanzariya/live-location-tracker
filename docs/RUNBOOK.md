@@ -70,7 +70,7 @@ cat /var/lib/live-location-tracker/previous_sha
 1. Edit `/opt/live-location-tracker/.env.production` (`chmod 600`):
    - `SESSION_SECRET`: rotating invalidates existing sessions (users sign in again). Roll `gateway-1` then `gateway-2`.
    - `SESSION_ENCRYPTION_KEY`: rotating invalidates encrypted refresh tokens stored in existing Redis sessions (users sign in again).
-   - `OIDC_CLIENT_SECRET`: update in Keycloak Admin UI (via SSH tunnel) AND `.env.production`, then roll `gateway-1` and `gateway-2`.
+   - `OIDC_CLIENT_SECRET`: update the `location-tracker` client with the admin CLI (§7, the web UI is not reachable) AND `.env.production`, then roll `gateway-1` and `gateway-2`.
    - `REDIS_PASSWORD`: update `.env.production`, restart `redis`, then roll `gateway-1`, `gateway-2`, `presence-projector-1`, `presence-projector-2`.
    - `POSTGRES_PASSWORD` / `KEYCLOAK_DB_PASSWORD`: run `ALTER ROLE ... PASSWORD '...'` inside `timescaledb`, update `.env.production`, then restart dependent services.
    - `ARCGIS_API_KEY`: update `.env.production`, then run `$COMPOSE up -d --no-deps caddy` (runtime-injected via `/runtime-config.js`; no image rebuild required).
@@ -130,6 +130,31 @@ $COMPOSE exec -it keycloak /opt/keycloak/bin/kcadm.sh set-password -r master --u
 $KC add-roles -r master --uusername <new-admin> --rolename admin
 ```
 Store the new password in a password manager, not in a file or shell history.
+
+### Find the admin username
+If you do not remember it, this read-only query lists the admin accounts (names only):
+```bash
+$COMPOSE exec -T timescaledb sh -c 'psql -U "$POSTGRES_USER" -d "$KEYCLOAK_DB_NAME"' <<'SQL'
+select u.username from user_entity u join realm r on r.id = u.realm_id where r.name = 'master';
+SQL
+```
+
+### Manage app users (realm `tracker`)
+Self-registration is off in production, so accounts are created here. Log in with `config credentials` first (above); `No server specified` means you have not, or the login expired. Run one line at a time.
+```bash
+# Create a user, then set the password (prompted; at least 12 characters with upper, lower and a digit)
+$KC create users -r tracker -s username=<name> -s enabled=true -s firstName=<First> -s lastName=<Last> -s email=<name>@example.com -s emailVerified=true
+$COMPOSE exec -it keycloak /opt/keycloak/bin/kcadm.sh set-password -r tracker --username <name>
+
+# List users
+$KC get users -r tracker --fields username,firstName,lastName,enabled
+
+# Change the display name (the user must sign out and in again) or delete the user
+ID=$($KC get users -r tracker -q username=<name> --fields id --format csv --noquotes | tr -d '\r')
+$KC update users/$ID -r tracker -s firstName=<First> -s lastName=<Last>
+$KC delete users/$ID -r tracker
+```
+Replace each `<...>` including the angle brackets. Never write a password into a file in this repository.
 
 ---
 

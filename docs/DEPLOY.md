@@ -6,6 +6,19 @@ Need to create the Google Cloud VM, or connect to it from your PC (SSH key, `~/.
 
 ---
 
+## 0. Using your own copy (fork)
+
+Skip this if you deploy this repository as its owner.
+
+1. Fork the repository, enable **Actions** in the fork, and push to its `main`. The CI run on `main` builds, signs and pushes the images to `ghcr.io/<your-github-name>/`. Wait for every `Publish & sign image` job.
+2. Clone **your fork** in section 3, not the URL shown there.
+3. In `.env.production`, set `GHCR_OWNER` to your GitHub name in lowercase, set your own domains and email, and add `GITHUB_REPOSITORY=<YourName>/live-location-tracker` (exact capitals). `deploy.sh` checks image signatures against that repository, and without the line it expects this one.
+4. New GHCR packages are private, so do the `docker login` step in section 3.
+
+These fork steps follow from the workflows and scripts; they have not been run on a real fork.
+
+---
+
 ## 1. Host Provisioning & Hardening (§5.8)
 
 Run as `root` on a fresh Ubuntu 24.04 LTS VM (never commit the VM's IP or SSH keys):
@@ -71,7 +84,15 @@ Run as `root` on a fresh Ubuntu 24.04 LTS VM (never commit the VM's IP or SSH ke
    ```
 
 6. **Install `cosign` on the VM** (for defense-in-depth signature verification inside `deploy.sh`):
-   Follow the official Sigstore `cosign` Linux amd64 release binary install and verify its checksum.
+   ```bash
+   cd /tmp
+   curl -fsSLO https://github.com/sigstore/cosign/releases/latest/download/cosign-linux-amd64
+   curl -fsSLO https://github.com/sigstore/cosign/releases/latest/download/cosign_checksums.txt
+   grep ' cosign-linux-amd64$' cosign_checksums.txt | sha256sum -c -
+   sudo install -m 0755 cosign-linux-amd64 /usr/local/bin/cosign
+   cosign version
+   ```
+   Continue only if the checksum line prints `OK`.
 
 ---
 

@@ -1,6 +1,15 @@
 # Documentation index
 
-Start here to find the right document. The project root [`README.md`](../README.md) explains what the app is and how to run it locally.
+Start here to find the right document. The project root [`README.md`](../README.md) explains what the app is, how it works and how to run it locally.
+
+## Start from scratch
+
+1. **Run it on your PC** first: [`../README.md`](../README.md#run-it-locally). You need Git, Node.js 22.9 or later and Docker Desktop. On Windows, run `bash` commands in Git Bash.
+2. **Make your own copy** if you want to deploy it: [`DEPLOY.md`](DEPLOY.md#0-using-your-own-copy-fork).
+3. **Create the VM**, point your domain at it and set up SSH: [`GCP-VM.md`](GCP-VM.md). Its names, region and domain are this project's values; use your own.
+4. **Harden the VM and install Docker and cosign:** [`DEPLOY.md`](DEPLOY.md) sections 1 and 2.
+5. **Set secrets, add the GitHub environment and deploy:** `DEPLOY.md` sections 3 to 5.
+6. **Add backups, checks and users:** `DEPLOY.md` sections 6 and 7, and [`RUNBOOK.md`](RUNBOOK.md) section 7.
 
 ## Run it in production (Google Cloud)
 
@@ -31,6 +40,10 @@ Start here to find the right document. The project root [`README.md`](../README.
 ## How each phase was built (historical)
 
 [`BUILD-PROMPT.md`](BUILD-PROMPT.md), [`PHASE-3.2-UI-BRIEF.md`](PHASE-3.2-UI-BRIEF.md), [`UI-IMPROVEMENT-BRIEF.md`](UI-IMPROVEMENT-BRIEF.md) and [`PHASE-4-BUILD-PROMPT.md`](PHASE-4-BUILD-PROMPT.md) are the instructions the builder worked from. They describe intent at the time, so [`STATUS.md`](STATUS.md) wins if they disagree.
+
+## The first version
+
+[`PROTOTYPE.md`](PROTOTYPE.md) describes the v0 JavaScript prototype that is still in the repository root.
 
 ## Load testing the app yourself
 
