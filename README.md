@@ -122,6 +122,8 @@ src/ public/ scripts/ test/    the v0 JavaScript prototype, see docs/PROTOTYPE.m
 **You need:** Node.js ≥ 22.9 and Docker Desktop.
 
 ```bash
+git clone https://github.com/JaydeepKanzariya/live-location-tracker.git
+cd live-location-tracker
 npm install
 cp .env.example .env          # defaults match the local Compose stack
 npm run v1:infra:up           # Kafka, Kafka UI, Keycloak, Redis, TimescaleDB + PostGIS
@@ -283,6 +285,8 @@ The app runs on one GCP VM (4 vCPU, 16 GB) with Docker Compose: Caddy with autom
 - **Operations:** nightly database backups with a tested restore, 4 Grafana dashboards and 9 alert rules.
 
 ![Grafana live overview](docs/screenshots/phase-4/grafana-1-live-overview.png)
+
+To set up your own copy from nothing, follow the order in [`docs/README.md`](docs/README.md#start-from-scratch).
 
 Guides: [create the VM](docs/GCP-VM.md), [first deploy](docs/DEPLOY.md), [runbook](docs/RUNBOOK.md). Evidence images are in [`docs/screenshots/phase-4/`](docs/screenshots/phase-4/).
 
