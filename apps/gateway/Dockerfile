@@ -5,7 +5,7 @@
 # - Runtime: gcr.io/distroless/nodejs22-debian13:nonroot (verified librdkafka 2.16.0 loads cleanly;
 #   runs as uid 65532 nonroot with zero shell/package-manager CVE surface and patched OpenSSL).
 
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS pruner
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS pruner
 WORKDIR /app
 RUN npm install -g turbo@2.11.13
 COPY package.json package-lock.json turbo.json tsconfig.base.json ./
@@ -13,7 +13,7 @@ COPY apps ./apps
 COPY packages ./packages
 RUN turbo prune @llt/gateway --docker
 
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS builder
 WORKDIR /app
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
@@ -28,7 +28,7 @@ RUN ln -sfn ../../packages/tsconfig node_modules/@llt/tsconfig \
   && npm run build -w @llt/kafka \
   && npm run build -w @llt/gateway
 
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS prod-deps
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS prod-deps
 WORKDIR /app
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/package-lock.json ./package-lock.json
