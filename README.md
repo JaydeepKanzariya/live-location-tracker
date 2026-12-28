@@ -9,7 +9,7 @@ Real-time location sharing. Signed-in users share their position from the browse
 |                     |                                                           |
 | ------------------- | --------------------------------------------------------- |
 | **Live app**        | https://app.livetrack.dev (self-registration is off)      |
-| **Demo video**      | https://youtu.be/kslLYFHAxE8                              |
+| **Demo video**      | https://youtu.be/KUJu3FAzZzs                              |
 | **Repository**      | https://github.com/JaydeepKanzariya/live-location-tracker |
 | **Progress record** | [`docs/STATUS.md`](docs/STATUS.md)                        |
 
